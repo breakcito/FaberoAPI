@@ -49,4 +49,31 @@ class SucursalesService
 
         return ApiResponse::success($new_sucursal, 'Sucursal registrada correctamente');
     }
+
+    /**
+     * Actualizar los datos de una sucursal existente.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function actualizar_sucursal(int $idSucursal, array $data): array
+    {
+        if (! SucursalesData::get_sucursales(id_sucursal: $idSucursal)) {
+            return ApiResponse::error('No se encontró la sucursal indicada.', 404);
+        }
+
+        // El nombre no puede repetirse (excluyendo la propia sucursal).
+        if (isset($data['nombre'])) {
+            $nombre = trim((string) $data['nombre']);
+            if (SucursalesData::existe_sucursal($nombre, $idSucursal)) {
+                return ApiResponse::error('Ya existe una sucursal con ese nombre');
+            }
+            $data['nombre'] = $nombre;
+        }
+
+        SucursalesData::actualizar_sucursal($idSucursal, $data);
+
+        $sucursal = SucursalesData::get_sucursales(id_sucursal: $idSucursal);
+
+        return ApiResponse::success($sucursal, 'Sucursal actualizada correctamente');
+    }
 }

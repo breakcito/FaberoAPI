@@ -24,7 +24,16 @@ class EmpresasData
             p.nombre AS provincia_nombre,
             e.id_distrito,
             di.nombre AS distrito_nombre,
-            e.domicilio_fiscal
+            e.domicilio_fiscal,
+            (
+                SELECT
+                    COUNT(*)
+                FROM
+                    cuenta_bancaria_empresa cb
+                WHERE
+                    cb.id_empresa = e.id AND
+                    cb.estado = "Activo"
+            ) as cantidad_cuentas_bancarias
         FROM
             empresa e
         LEFT JOIN departamento d ON d.id = e.id_departamento

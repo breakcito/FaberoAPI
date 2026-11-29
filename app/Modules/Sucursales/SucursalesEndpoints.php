@@ -10,6 +10,8 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::get('/', 'get_sucursales');
         // Crear
         Route::post('/', 'crear_sucursal');
+        // Editar
+        Route::put('/{id}', 'actualizar_sucursal');
 
     });
 });

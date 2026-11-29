@@ -10,6 +10,9 @@ class SucursalesData
 {
     /**
      * Obtener listado de sucursales o una sucursal específica
+     *
+     * Con `$id_sucursal` devuelve la fila (objeto) o `null` si no existe;
+     * sin él, devuelve el listado completo.
      */
     public static function get_sucursales(?int $id_sucursal = null)
     {
@@ -41,9 +44,7 @@ class SucursalesData
             $sql .= ' AND sc.id = :id_sucursal';
             $params['id_sucursal'] = $id_sucursal;
 
-            $row = DB::selectOne($sql, $params);
-
-            return $row ? [$row] : [];
+            return DB::selectOne($sql, $params);
         }
 
         $sql .= ' ORDER BY sc.nombre ASC;';
@@ -77,9 +78,49 @@ class SucursalesData
 
     /**
      * Verificar si existe una sucursal con el mismo nombre
+     *
+     * @param  int|null  $excluirId  Sucursal a excluir (para updates).
      */
-    public static function existe_sucursal(string $nombre)
+    public static function existe_sucursal(string $nombre, ?int $excluirId = null)
     {
-        return Sucursal::where('nombre', $nombre)->exists();
+        $query = Sucursal::where('nombre', $nombre);
+
+        if ($excluirId !== null) {
+            $query->where('id', '!=', $excluirId);
+        }
+
+        return $query->exists();
+    }
+
+    /**
+     * Actualizar los datos de una sucursal.
+     *
+     * Sólo se escriben los campos enviados: los que no vienen en `$data`
+     * se quedan como estaban.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function actualizar_sucursal(int $idSucursal, array $data): bool
+    {
+        $campos = [];
+
+        foreach ([
+            'nombre',
+            'id_departamento',
+            'id_provincia',
+            'id_distrito',
+            'direccion',
+            'telefono',
+        ] as $campo) {
+            if (array_key_exists($campo, $data)) {
+                $campos[$campo] = $data[$campo];
+            }
+        }
+
+        if (empty($campos)) {
+            return false;
+        }
+
+        return (bool) Sucursal::where('id', $idSucursal)->update($campos);
     }
 }
