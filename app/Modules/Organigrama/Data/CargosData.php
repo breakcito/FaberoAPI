@@ -67,13 +67,36 @@ class CargosData
     }
 
     /**
-     * Verificar duplicado en la misma área
+     * Actualizar el cargo (nombre y área)
      */
-    public static function verificar_nombre_duplicado(string $nombre, int $id_area): bool
+    public static function actualizar_cargo(int $id_cargo, string $nombre, int $id_area): bool
     {
-        return Cargo::where('nombre', $nombre)
-            ->where('id_area', $id_area)
-            ->exists();
+        return (bool) Cargo::where('id', $id_cargo)->update([
+            'nombre' => $nombre,
+            'id_area' => $id_area,
+        ]);
+    }
+
+    /**
+     * Verificar duplicado en la misma área (excluye el cargo en edición)
+     */
+    public static function verificar_nombre_duplicado(string $nombre, int $id_area, ?int $except_id = null): bool
+    {
+        $query = Cargo::where('nombre', $nombre)->where('id_area', $id_area);
+
+        if ($except_id !== null) {
+            $query->where('id', '!=', $except_id);
+        }
+
+        return $query->exists();
+    }
+
+    /**
+     * El cargo existe
+     */
+    public static function existe_cargo(int $id_cargo): bool
+    {
+        return Cargo::where('id', $id_cargo)->exists();
     }
 
     /**

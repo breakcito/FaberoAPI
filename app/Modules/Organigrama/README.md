@@ -8,8 +8,15 @@ Gestiona la estructura jerárquica de la organización, definiendo las áreas fu
 
 - **`crear_area`**:
     - **Validación**: Valida que el nombre del área no sea nulo y sea único.
+- **`editar_area`**:
+    - **Validación**: Valida que el nombre no sea nulo y que no esté duplicado
+      (el área en edición se excluye de la comprobación).
 - **`crear_cargo`**:
     - **Validación**: Requiere la vinculación obligatoria a un `id_area` existente.
+- **`editar_cargo`**:
+    - **Validación**: Requiere `id_area` existente y nombre único **dentro de
+      esa área** (el cargo en edición se excluye). Permite mover el cargo a
+      otra área.
 
 ### 2. Servicio de Estructura Organizativa (`OrganigramaService`)
 
@@ -23,9 +30,21 @@ Gestiona la estructura jerárquica de la organización, definiendo las áreas fu
 ### 3. Capa de Datos (`AreasData`, `CargosData`)
 
 - **SQL de Integridad**:
-    - `verificar_nombre_duplicado`: Consultas rápidas para asegurar la limpieza del catálogo.
+    - `verificar_nombre_duplicado`: Consultas rápidas para asegurar la limpieza del catálogo. Admiten excluir el registro en edición (`$except_id`).
 - **Persistencia**:
     - Maneja las tablas maestras `area` y `cargo`.
+
+### 4. Endpoints
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `GET` | `/api/organigrama/areas` | Lista las áreas |
+| `POST` | `/api/organigrama/areas` | Crea un área |
+| `PUT` | `/api/organigrama/areas/{id_area}` | Edita el nombre del área |
+| `GET` | `/api/organigrama/cargos/{id_area}` | Lista los cargos de un área |
+| `POST` | `/api/organigrama/cargos` | Crea un cargo |
+| `PUT` | `/api/organigrama/cargos/{id_cargo}` | Edita el cargo (nombre y área) |
+| `PATCH` | `/api/organigrama/cargos/{id_cargo}/estado` | Alterna Activo/Inactivo |
 
 ## ⚙️ Reglas de Negocio
 

@@ -40,6 +40,26 @@ class OrganigramaController extends Controller
 
     // CARGOS
 
+    public function editar_area(Request $request, int $id_area): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'nombre' => 'required|string|max:64',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(ApiResponse::error($validator->errors()->first()));
+        }
+
+        $v = $validator->validated();
+
+        $result = OrganigramaService::editar_area(
+            id_area: $id_area,
+            nombre: (string) $v['nombre']
+        );
+
+        return response()->json($result);
+    }
+
     public function get_cargos(Request $request, ?int $id_area = null): JsonResponse
     {
         $id_area_final = $id_area ?? $request->input('id_area');
@@ -67,6 +87,28 @@ class OrganigramaController extends Controller
         $v = $validator->validated();
 
         $result = OrganigramaService::crear_cargo(
+            nombre: (string) $v['nombre'],
+            id_area: (int) $v['id_area']
+        );
+
+        return response()->json($result);
+    }
+
+    public function editar_cargo(Request $request, int $id_cargo): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'nombre' => 'required|string|max:64',
+            'id_area' => 'required|integer|exists:area,id',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(ApiResponse::error($validator->errors()->first()));
+        }
+
+        $v = $validator->validated();
+
+        $result = OrganigramaService::editar_cargo(
+            id_cargo: $id_cargo,
             nombre: (string) $v['nombre'],
             id_area: (int) $v['id_area']
         );

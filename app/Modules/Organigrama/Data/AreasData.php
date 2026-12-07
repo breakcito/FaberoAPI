@@ -63,10 +63,32 @@ class AreasData
     }
 
     /**
-     * Verificar duplicado
+     * Actualizar el nombre del área
      */
-    public static function verificar_nombre_duplicado(string $nombre): bool
+    public static function actualizar_area(int $id_area, string $nombre): bool
     {
-        return Area::where('nombre', $nombre)->exists();
+        return (bool) Area::where('id', $id_area)->update(['nombre' => $nombre]);
+    }
+
+    /**
+     * Verificar duplicado (excluye el área que se está editando)
+     */
+    public static function verificar_nombre_duplicado(string $nombre, ?int $except_id = null): bool
+    {
+        $query = Area::where('nombre', $nombre);
+
+        if ($except_id !== null) {
+            $query->where('id', '!=', $except_id);
+        }
+
+        return $query->exists();
+    }
+
+    /**
+     * El área existe
+     */
+    public static function existe_area(int $id_area): bool
+    {
+        return Area::where('id', $id_area)->exists();
     }
 }
