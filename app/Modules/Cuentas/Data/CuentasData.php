@@ -8,7 +8,10 @@ use Illuminate\Support\Facades\DB;
 class CuentasData
 {
     /**
-     * Listar todas las cuentas de usuario con información de empleado y rol
+     * Listar todas las cuentas de usuario con información de empleado, cliente y rol.
+     *
+     * El empleado y el cliente son opcionales: un usuario `Interno` se
+     * vincula a `empleado` y uno `Cliente` a `planta_destino`.
      */
     public static function get_cuentas(): array
     {
@@ -17,23 +20,68 @@ class CuentasData
                 u.id as id_usuario,
                 u.username,
                 u.estado,
+                u.tipo,
+                u.codigo,
                 u.id_rol,
                 u.id_empleado,
+                u.id_cliente,
                 u.permisos,
+                u.password_plano,
                 r.nombre as nombre_rol,
                 e.nombre as nombre_empleado,
                 e.apellido as apellido_empleado,
                 e.id_empresa as id_empresa_pertenece,
                 e.path_foto,
-                emp.razon_social as empresa_pertenece
+                emp.razon_social as empresa_pertenece,
+                pd.razon_social as nombre_cliente,
+                pd.ruc as ruc_cliente
             FROM usuario u
-            INNER JOIN empleado e ON e.id = u.id_empleado
+            LEFT JOIN empleado e ON e.id = u.id_empleado
             LEFT JOIN empresa emp ON emp.id = e.id_empresa
+            LEFT JOIN planta_destino pd ON pd.id = u.id_cliente
             INNER JOIN rol r ON r.id = u.id_rol
-            ORDER BY e.apellido ASC
+            ORDER BY u.tipo ASC, e.apellido ASC, pd.razon_social ASC
         ';
 
         return DB::select($sql);
+    }
+
+    /**
+     * Sucursales asociadas a cada usuario, agrupadas por id_usuario.
+     *
+     * @return array<int, object>
+     */
+    public static function get_sucursales_por_usuario(): array
+    {
+        return DB::table('sucursal_usuario')
+            ->select('id_usuario', 'id_sucursal')
+            ->get()
+            ->groupBy('id_usuario')
+            ->all();
+    }
+
+    /**
+     * Reemplaza las sucursales asociadas a un usuario.
+     *
+     * @param  array<int, int>  $sucursales
+     */
+    public static function reemplazar_sucursales(int $id_usuario, array $sucursales): void
+    {
+        DB::table('sucursal_usuario')->where('id_usuario', $id_usuario)->delete();
+
+        if (empty($sucursales)) {
+            return;
+        }
+
+        $filas = [];
+        foreach ($sucursales as $id_sucursal) {
+            $filas[] = [
+                'id_usuario' => $id_usuario,
+                'id_sucursal' => $id_sucursal,
+            ];
+        }
+
+        DB::table('sucursal_usuario')->insert($filas);
     }
 
     /**
@@ -79,18 +127,25 @@ class CuentasData
                 u.id as id_usuario,
                 u.username,
                 u.estado,
+                u.tipo,
+                u.codigo,
                 u.id_rol,
                 u.id_empleado,
+                u.id_cliente,
                 u.permisos,
+                u.password_plano,
                 r.nombre as nombre_rol,
                 e.nombre as nombre_empleado,
                 e.apellido as apellido_empleado,
                 e.id_empresa as id_empresa_pertenece,
                 e.path_foto,
-                emp.razon_social as empresa_pertenece
+                emp.razon_social as empresa_pertenece,
+                pd.razon_social as nombre_cliente,
+                pd.ruc as ruc_cliente
             FROM usuario u
-            INNER JOIN empleado e ON e.id = u.id_empleado
+            LEFT JOIN empleado e ON e.id = u.id_empleado
             LEFT JOIN empresa emp ON emp.id = e.id_empresa
+            LEFT JOIN planta_destino pd ON pd.id = u.id_cliente
             INNER JOIN rol r ON r.id = u.id_rol
             WHERE u.id = :id_usuario
         ';
@@ -101,22 +156,9 @@ class CuentasData
     /**
      * Insertar un nuevo usuario
      */
-    public static function insert_usuario(
-        int $id_rol,
-        int $id_empleado,
-        string $username,
-        string $password_hash,
-        string $estado = 'Activo',
-        array $permisos = []
-    ): int {
-        return DB::table('usuario')->insertGetId([
-            'id_rol' => $id_rol,
-            'id_empleado' => $id_empleado,
-            'username' => $username,
-            'password' => $password_hash,
-            'estado' => $estado,
-            'permisos' => json_encode($permisos),
-        ]);
+    public static function insert_usuario(array $data): int
+    {
+        return DB::table('usuario')->insertGetId($data);
     }
 
     /**
@@ -127,5 +169,29 @@ class CuentasData
         return (bool) DB::table('usuario')
             ->where('id', $id_usuario)
             ->update($data);
+    }
+
+    /**
+     * El username ya está en uso por otra cuenta.
+     */
+    public static function existe_username(string $username, ?int $except_id = null): bool
+    {
+        $query = DB::table('usuario')->where('username', $username);
+
+        if ($except_id !== null) {
+            $query->where('id', '!=', $except_id);
+        }
+
+        return $query->exists();
+    }
+
+    /**
+     * RUC del cliente (planta destino) al que pertenece un usuario tipo Cliente.
+     */
+    public static function get_ruc_cliente(int $id_cliente): ?string
+    {
+        $ruc = DB::table('planta_destino')->where('id', $id_cliente)->value('ruc');
+
+        return $ruc !== null ? (string) $ruc : null;
     }
 }

@@ -58,7 +58,8 @@ class JwtAuthMiddleware
                 return response()->json(ApiResponse::error('Su cuenta de usuario no se encuentra activa'), 401);
             }
 
-            if ($infoUsuario->estado_empleado !== EstadoBase::Activo->value) {
+            // El usuario Cliente no tiene empleado: su estado es el de la cuenta.
+            if ($infoUsuario->tipo !== 'Cliente' && $infoUsuario->estado_empleado !== EstadoBase::Activo->value) {
                 return response()->json(ApiResponse::error('Su estado de empleado no se encuentra activo'), 401);
             }
 

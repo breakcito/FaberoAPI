@@ -58,17 +58,25 @@ class CuentasController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'id_rol' => 'required|exists:rol,id',
-            'id_empleado' => 'required|exists:empleado,id|unique:usuario,id_empleado',
+            'tipo' => 'required|in:Interno,Cliente',
+            'id_empleado' => 'nullable|required_if:tipo,Interno|exists:empleado,id|unique:usuario,id_empleado',
+            'id_cliente' => 'nullable|required_if:tipo,Cliente|exists:planta_destino,id',
+            'codigo' => 'nullable|string|max:64|unique:usuario,codigo',
             'username' => 'required|string|max:64|unique:usuario,username',
             'password' => 'required|string|min:6|max:512',
             'sucursales' => 'nullable|array',
             'sucursales.*' => 'integer|exists:sucursal,id',
             'permisos' => 'nullable|array',
-            'permisos.*.codigo' => 'required|string|max:64',
-            'permisos.*.nombre' => 'nullable|string|max:100',
-            'permisos.*.decision' => 'required|boolean',
+            'permisos.*' => 'string|max:64',
+            'accesos' => 'nullable|array',
+            'accesos.*.tipo' => 'required|in:menu,submenu,modulo',
+            'accesos.*.id' => 'required|integer|min:1',
+            'accesos.*.nivel_acceso' => 'required|in:Visor,Editor',
         ], [
+            'id_empleado.required_if' => 'El empleado es obligatorio para usuarios internos.',
+            'id_cliente.required_if' => 'El cliente es obligatorio para cuentas de tipo Cliente.',
             'id_empleado.unique' => 'Este empleado ya tiene una cuenta asignada.',
+            'codigo.unique' => 'Este código ya está asignado a otro trabajador.',
             'username.unique' => 'El nombre de usuario ya está en uso.',
             'password.min' => 'La contraseña debe tener al menos 6 caracteres.',
         ]);
@@ -81,11 +89,15 @@ class CuentasController extends Controller
 
         $result = CuentasService::crear_cuenta(
             id_rol: (int) $v['id_rol'],
-            id_empleado: (int) $v['id_empleado'],
+            tipo: (string) $v['tipo'],
+            id_empleado: isset($v['id_empleado']) ? (int) $v['id_empleado'] : null,
+            id_cliente: isset($v['id_cliente']) ? (int) $v['id_cliente'] : null,
+            codigo: isset($v['codigo']) && $v['codigo'] !== '' ? (string) $v['codigo'] : null,
             username: (string) $v['username'],
             password: (string) $v['password'],
             sucursales: isset($v['sucursales']) ? (array) $v['sucursales'] : [],
-            permisos: isset($v['permisos']) ? (array) $v['permisos'] : []
+            permisos: isset($v['permisos']) ? (array) $v['permisos'] : [],
+            accesos: isset($v['accesos']) ? (array) $v['accesos'] : []
         );
 
         return response()->json($result);
@@ -98,6 +110,13 @@ class CuentasController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'id_rol' => 'required|exists:rol,id',
+            'id_cliente' => 'nullable|exists:planta_destino,id',
+            'codigo' => [
+                'nullable',
+                'string',
+                'max:64',
+                Rule::unique('usuario', 'codigo')->ignore($id_usuario),
+            ],
             'username' => [
                 'required',
                 'string',
@@ -109,10 +128,13 @@ class CuentasController extends Controller
             'sucursales' => 'nullable|array',
             'sucursales.*' => 'integer|exists:sucursal,id',
             'permisos' => 'nullable|array',
-            'permisos.*.codigo' => 'required|string|max:64',
-            'permisos.*.nombre' => 'nullable|string|max:100',
-            'permisos.*.decision' => 'required|boolean',
+            'permisos.*' => 'string|max:64',
+            'accesos' => 'nullable|array',
+            'accesos.*.tipo' => 'required|in:menu,submenu,modulo',
+            'accesos.*.id' => 'required|integer|min:1',
+            'accesos.*.nivel_acceso' => 'required|in:Visor,Editor',
         ], [
+            'codigo.unique' => 'Este código ya está asignado a otro trabajador.',
             'username.unique' => 'El nombre de usuario ya está en uso.',
             'password.min' => 'La nueva contraseña debe tener al menos 6 caracteres.',
         ]);
@@ -126,11 +148,96 @@ class CuentasController extends Controller
         $result = CuentasService::actualizar_cuenta(
             id_usuario: $id_usuario,
             id_rol: (int) $v['id_rol'],
+            id_cliente: isset($v['id_cliente']) ? (int) $v['id_cliente'] : null,
+            codigo: isset($v['codigo']) && $v['codigo'] !== '' ? (string) $v['codigo'] : null,
             username: (string) $v['username'],
             password: isset($v['password']) ? (string) $v['password'] : null,
             estado: isset($v['estado']) ? (string) $v['estado'] : null,
             sucursales: isset($v['sucursales']) ? (array) $v['sucursales'] : null,
-            permisos: isset($v['permisos']) ? (array) $v['permisos'] : null
+            permisos: isset($v['permisos']) ? (array) $v['permisos'] : null,
+            accesos: isset($v['accesos']) ? (array) $v['accesos'] : null
+        );
+
+        return response()->json($result);
+    }
+
+    /**
+     * Resetear la contraseña de una cuenta a la clave por defecto
+     */
+    public function resetear_clave(int $id_usuario): JsonResponse
+    {
+        $result = CuentasService::resetear_clave($id_usuario);
+
+        return response()->json($result);
+    }
+
+    /**
+     * Eliminar una cuenta (borrado lógico)
+     */
+    public function eliminar_cuenta(Request $request, int $id_usuario): JsonResponse
+    {
+        $authUser = $request->attributes->get('auth_user');
+
+        $result = CuentasService::eliminar_cuenta(
+            $id_usuario,
+            (int) $authUser->id_usuario
+        );
+
+        return response()->json($result);
+    }
+
+    /**
+     * Cambiar el estado de la cuenta (Activo | Inactivo | Eliminado)
+     */
+    public function cambiar_estado_cuenta(Request $request, int $id_usuario): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'estado' => ['required', 'string', Rule::in(['Activo', 'Inactivo', 'Eliminado'])],
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(ApiResponse::error($validator->errors()->first()));
+        }
+
+        $result = CuentasService::cambiar_estado_cuenta(
+            $id_usuario,
+            (string) $request->input('estado')
+        );
+
+        return response()->json($result);
+    }
+
+    /**
+     * Accesos (Visor/Editor) de un usuario por vista
+     */
+    public function get_accesos_usuario(int $id_usuario): JsonResponse
+    {
+        $result = CuentasService::get_accesos_usuario($id_usuario);
+
+        return response()->json($result);
+    }
+
+    /**
+     * Guardar los accesos (Visor/Editor) de un usuario por vista
+     */
+    public function guardar_accesos_usuario(Request $request, int $id_usuario): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'accesos' => 'present|array',
+            'accesos.*.tipo' => 'required|in:menu,submenu,modulo',
+            'accesos.*.id' => 'required|integer|min:1',
+            'accesos.*.nivel_acceso' => 'required|in:Visor,Editor',
+        ], [
+            'accesos.present' => 'Debe enviar la lista de accesos.',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(ApiResponse::error($validator->errors()->first()));
+        }
+
+        $result = CuentasService::guardar_accesos_usuario(
+            $id_usuario,
+            (array) $request->input('accesos', [])
         );
 
         return response()->json($result);

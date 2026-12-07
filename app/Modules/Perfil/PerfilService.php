@@ -26,6 +26,12 @@ class PerfilService
             $info->path_foto = asset('storage/'.$info->path_foto);
         }
 
+        // El usuario Cliente no tiene empleado: su identidad es el cliente.
+        if ($info->nombre_cliente) {
+            $info->nombre = $info->nombre_cliente;
+            $info->apellido = '';
+        }
+
         return ApiResponse::success($info);
     }
 }

@@ -126,6 +126,74 @@ Las guías viven en dos tramos y se registran en dos sitios distintos:
 
 Ojo: un `lote_guia` enlazado a una **partición** tiene `id_lote_mineral` NULL (el lote está en `id_particion_lote_mineral`). Cualquier resolución por `lote_guia` debe cubrir ambos casos.
 
+## Cuentas de usuario (`app/Modules/Cuentas`)
+
+La cuenta es de tipo `Interno` (trabajador de la planta) o `Cliente` (planta
+destino a la que se le vende mineral).
+
+| Columna de `usuario` | Contenido |
+|---|---|
+| `tipo` | `Interno` \| `Cliente` |
+| `id_empleado` | empleado de la cuenta. **NULL** en las cuentas `Cliente` |
+| `id_cliente` | `planta_destino.id` de la cuenta. NULL en las cuentas `Interno` |
+| `codigo` | identificador del trabajador (único). Solo cuentas `Interno` |
+| `password_plano` | clave en claro, para recuperarla si el cliente la olvida. Solo cuentas `Cliente` |
+| `permisos` | json con la **lista de códigos** concedidos: `["ver_dashboard"]` |
+
+- **Permisos = lista blanca**: `CodigoPermiso::permitido()` devuelve `true` solo
+  si el código está en la lista del usuario. Un permiso nuevo en el catálogo no
+  se concede a nadie hasta que se asigne: no hay que reescribir las filas de
+  todos los usuarios. `CodigoPermiso::decodificar()` normaliza el JSON crudo.
+- **Acceso por vista** (`acceso_usuario`): una fila por usuario y nodo del árbol
+  (`id_menu` \| `id_submodulo` \| `id_modulo`, **exactamente una** por fila) con
+  `nivel_acceso` = `Visor` \| `Editor`. El **rol** (`modulo_rol`) decide a qué
+  vistas llega el usuario; `acceso_usuario` decide el nivel.
+  **El nivel por defecto es `Visor`**: una vista sin fila se consulta pero no se
+  escribe, así que hay que conceder `Editor` explícitamente (en la ficha de la
+  cuenta, con los atajos "Todo Editor" / "Todo Visor").
+  Al guardar, el backend completa **todas** las vistas del árbol: las que el
+  administrador asignó con su nivel y el resto como `Visor` (fallback), de modo
+  que el dato queda explícito para toda vista.
+  `MenuNavService` devuelve el nivel de cada nodo del menú y, además, el mapa
+  por ruta (`niveles`: `{'/cuentas': 'Editor'}`) que usa el frontend para
+  bloquear las escrituras en las vistas de solo lectura.
+- Las cuentas `Cliente` se guardan **siempre** como `Visor` en todas las vistas;
+  la UI no muestra el selector de nivel para ellas.
+- **Eliminación de cuentas**: es borrado lógico (`estado = 'Eliminado'`), nunca
+  un `DELETE` físico. Al eliminar, el `username` pasa a `{usuario}#{id}` para
+  liberar el identificador original (así se puede volver a crear una cuenta
+  con ese nombre) y queda documentado en el historial; al reactivar, se
+  restituye el `username` original si sigue libre. No se puede eliminar la
+  propia cuenta.
+
+Endpoints del módulo:
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `GET` | `/api/cuentas/` | Lista las cuentas (internas y de cliente) |
+| `GET` | `/api/cuentas/empleados-disponibles` | Empleados sin cuenta |
+| `GET` | `/api/cuentas/roles` | Roles activos |
+| `GET` | `/api/cuentas/permisos-catalogo` | Catálogo de permisos disponibles |
+| `POST` | `/api/cuentas/` | Registra una cuenta (`Interno` o `Cliente`) |
+| `PUT` | `/api/cuentas/{id}` | Edita la cuenta |
+| `POST` | `/api/cuentas/{id}/reset-password` | Resetea la clave a `123456` |
+| `DELETE` | `/api/cuentas/{id}` | Elimina la cuenta (borrado lógico) |
+| `PATCH` | `/api/cuentas/{id}/estado` | Cambia el estado (Activo \| Inactivo \| Eliminado) |
+| `GET` | `/api/cuentas/{id}/accesos` | Niveles (Visor/Editor) por vista |
+| `PUT` | `/api/cuentas/{id}/accesos` | Guarda los niveles por vista |
+| `POST` | `/api/cuentas/foto/{id_empleado}` | Foto del empleado |
+
+## Login (`app/Modules/Login`)
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `POST` | `/api/login/` | Login del personal (cualquier tipo de cuenta) |
+| `POST` | `/api/login/clientes` | Login del portal de clientes: **solo** cuentas `Cliente` |
+
+La respuesta trae `token`, `usuario`, `accesos` (nivel por nodo del árbol) y
+`niveles` (nivel por ruta). El usuario `Cliente` no tiene empleado: su
+identidad es la razón social de su planta destino.
+
 ## Dashboard de indicadores (fuente de las toneladas)
 
 `DashboardData::get_serie_mensual()` arma la serie mensual. Las toneladas tienen **cuatro fuentes distintas**, que no deben confundirse:

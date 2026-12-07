@@ -12,7 +12,7 @@ class LoginData
     public static function get_usuario_by_username(string $username)
     {
         return Usuario::where('username', $username)
-            ->first(['id', 'password']);
+            ->first(['id', 'password', 'tipo']);
     }
 
     /**

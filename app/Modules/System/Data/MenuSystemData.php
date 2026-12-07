@@ -2,6 +2,7 @@
 
 namespace App\Modules\System\Data;
 
+use App\Models\AccesoUsuario;
 use App\Models\Menu;
 use App\Models\Modulo;
 use App\Models\ModuloRol;
@@ -83,12 +84,14 @@ class MenuSystemData
 
     /**
      * Elimina el menu y limpia sus permisos: el permiso directo del menu, los
-     * de sus submenus y los de los modulos de esos submenus.
+     * de sus submenus y los de los modulos de esos submenus. También limpia
+     * los accesos por usuario (`acceso_usuario`) de los mismos nodos.
      */
     public static function eliminar_menu(int $id): bool
     {
         return DB::transaction(function () use ($id) {
             ModuloRol::limpiar_permisos_de_menu($id);
+            AccesoUsuario::limpiar_de_menu($id);
 
             return Menu::where('id', $id)->delete() > 0;
         });
@@ -126,12 +129,13 @@ class MenuSystemData
 
     /**
      * Elimina el submenu y limpia sus permisos: el permiso directo del submenu
-     * y los de todos sus modulos hijos.
+     * y los de todos sus modulos hijos. También limpia los accesos por usuario.
      */
     public static function eliminar_submenu(int $id): bool
     {
         return DB::transaction(function () use ($id) {
             ModuloRol::limpiar_permisos_de_submenu($id);
+            AccesoUsuario::limpiar_de_submenu($id);
 
             return Submenu::where('id', $id)->delete() > 0;
         });
@@ -166,12 +170,14 @@ class MenuSystemData
 
     /**
      * Elimina el modulo y limpia sus permisos (evita filas huerfanas en
-     * modulo_rol que apuntan a un modulo inexistente).
+     * modulo_rol que apuntan a un modulo inexistente). También limpia los
+     * accesos por usuario que apuntan a ese modulo.
      */
     public static function eliminar_modulo(int $id): bool
     {
         return DB::transaction(function () use ($id) {
             ModuloRol::limpiar_permisos_de_modulo($id);
+            AccesoUsuario::limpiar_de_nodo('modulo', $id);
 
             return Modulo::where('id', $id)->delete() > 0;
         });

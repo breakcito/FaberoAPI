@@ -19,14 +19,23 @@ class Usuario extends Model implements AuthenticatableContract, JWTSubject
 
     protected $fillable = [
         'id_rol',
+        //
         'id_empleado',
+        'id_cliente',
+        //
+        'tipo', // enum: Interno | Cliente
+        //
+        'codigo', // identificador del trabajador (solo usuarios Internos)
+        //
         'username',
         'password',
+        'password_plano', // clave en claro (solo usuarios Cliente)
         'estado',
-        'permisos',
+        //
+        'permisos', // json: ["ver_dashboard"]
     ];
 
-    protected $hidden = ['password'];
+    protected $hidden = ['password', 'password_plano'];
 
     // Obtener el identificador para JWT.
     public function getJWTIdentifier(): mixed
@@ -40,6 +49,12 @@ class Usuario extends Model implements AuthenticatableContract, JWTSubject
         return [];
     }
 
+    /**
+     * Información del usuario para la sesión.
+     *
+     * El empleado y el cliente son opcionales: un usuario tipo `Interno` se
+     * vincula a `empleado` y uno tipo `Cliente` a `planta_destino`.
+     */
     public static function getInfoUsuarioById(int $id_usuario)
     {
         $sql = '
@@ -47,6 +62,9 @@ class Usuario extends Model implements AuthenticatableContract, JWTSubject
             usu.id as id_usuario,
             usu.id_rol,
             usu.id_empleado,
+            usu.id_cliente,
+            usu.tipo,
+            usu.codigo,
             emp.nombre,
             emp.apellido,
             emp.dni,
@@ -57,10 +75,13 @@ class Usuario extends Model implements AuthenticatableContract, JWTSubject
             emp.path_foto,
             emp.estado as estado_empleado,
             usu.estado as estado_usuario,
-            usu.permisos
+            usu.permisos,
+            pd.razon_social as nombre_cliente,
+            pd.ruc as ruc_cliente
         FROM
             usuario usu
-        INNER JOIN empleado emp on emp.id = usu.id_empleado
+        LEFT JOIN empleado emp on emp.id = usu.id_empleado
+        LEFT JOIN planta_destino pd on pd.id = usu.id_cliente
         WHERE
             usu.id = :id_usuario
         ';
@@ -69,8 +90,20 @@ class Usuario extends Model implements AuthenticatableContract, JWTSubject
             'id_usuario' => $id_usuario,
         ]);
 
-        if ($info) {
-            $info->permisos = CodigoPermiso::decodificar($info->permisos);
+        if (! $info) {
+            return null;
+        }
+
+        $info->permisos = CodigoPermiso::decodificar($info->permisos);
+
+        // Las cuentas creadas antes del campo `tipo` son internas.
+        $info->tipo = $info->tipo ?? 'Interno';
+
+        // El usuario Cliente no tiene empleado: su identidad es la razón
+        // social del cliente al que pertenece.
+        if ($info->nombre_cliente) {
+            $info->nombre = $info->nombre_cliente;
+            $info->apellido = '';
         }
 
         return $info;
