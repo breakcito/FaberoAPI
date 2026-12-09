@@ -172,4 +172,58 @@ class ProveedoresController
     {
         return response()->json(ProveedoresService::eliminar_contacto($id));
     }
+
+    public function get_puntos_partida(Request $request, int $id)
+    {
+        return response()->json(ProveedoresService::get_puntos_partida($id));
+    }
+
+    public function crear_punto_partida(Request $request)
+    {
+        $request->validate([
+            'id_proveedor' => 'required|integer|exists:proveedor,id',
+            'id_departamento' => 'required|integer|exists:departamento,id',
+            'id_provincia' => 'required|integer|exists:provincia,id',
+            'id_distrito' => 'required|integer|exists:distrito,id',
+            'direccion' => 'required|string|max:500',
+        ]);
+
+        return response()->json(ProveedoresService::crear_punto_partida(
+            (int) $request->id_proveedor,
+            (int) $request->id_departamento,
+            (int) $request->id_provincia,
+            (int) $request->id_distrito,
+            trim((string) $request->direccion)
+        ));
+    }
+
+    public function editar_punto_partida(Request $request, int $id)
+    {
+        $request->validate([
+            'id_departamento' => 'required|integer|exists:departamento,id',
+            'id_provincia' => 'required|integer|exists:provincia,id',
+            'id_distrito' => 'required|integer|exists:distrito,id',
+            'direccion' => 'required|string|max:500',
+        ]);
+
+        return response()->json(ProveedoresService::editar_punto_partida(
+            $id,
+            (int) $request->id_departamento,
+            (int) $request->id_provincia,
+            (int) $request->id_distrito,
+            trim((string) $request->direccion)
+        ));
+    }
+
+    public function cambiar_estado_punto_partida(Request $request, int $id)
+    {
+        $request->validate([
+            'estado' => 'required|string|in:Activo,Inactivo',
+        ]);
+
+        return response()->json(ProveedoresService::cambiar_estado_punto_partida(
+            $id,
+            (string) $request->estado
+        ));
+    }
 }

@@ -1,0 +1,27 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Despacho extends Model
+{
+    protected $table = 'despacho';
+
+    public $timestamps = false;
+
+    protected $fillable = [
+        'id_empresa', //  que empresa hace la venta, fabero o darme. Autoelegir Fabero en base al ID
+        'id_planta_destino', // a que planta/cliente va la carga
+        //
+        'id_empleado_registro',
+        'id_empleado_anulacion',
+        //
+        'correlativo', // <año>-DES-<numero correlativo>: 26-DES-003
+        'numero_correlativo', // 3
+        //
+        'fecha_hora_anulacion',
+        'es_anulado',
+        'created_at',
+    ];
+}

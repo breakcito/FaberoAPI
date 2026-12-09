@@ -88,18 +88,19 @@ class PlantasDestinoController
         ));
     }
 
-    /* --- AsociaciA3n de Proveedores --- */
-
-    public function get_proveedores_asociados(Request $request, int|string $id_planta): JsonResponse
+    public function get_puntos_llegada(Request $request, int|string $id): JsonResponse
     {
-        return response()->json(PlantasDestinoService::get_proveedores_asociados((int) $id_planta));
+        return response()->json(PlantasDestinoService::get_puntos_llegada((int) $id));
     }
 
-    public function asociar_proveedor(Request $request): JsonResponse
+    public function crear_punto_llegada(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'id_planta' => 'required|integer',
-            'id_proveedor' => 'required|integer',
+            'id_cliente' => 'required|integer|exists:planta_destino,id',
+            'id_departamento' => 'required|integer|exists:departamento,id',
+            'id_provincia' => 'required|integer|exists:provincia,id',
+            'id_distrito' => 'required|integer|exists:distrito,id',
+            'direccion' => 'required|string|max:500',
         ]);
 
         if ($validator->fails()) {
@@ -108,17 +109,52 @@ class PlantasDestinoController
 
         $v = $validator->validated();
 
-        return response()->json(PlantasDestinoService::asociar_proveedor(
-            (int) $v['id_planta'],
-            (int) $v['id_proveedor']
+        return response()->json(PlantasDestinoService::crear_punto_llegada(
+            id_cliente: (int) $v['id_cliente'],
+            id_departamento: (int) $v['id_departamento'],
+            id_provincia: (int) $v['id_provincia'],
+            id_distrito: (int) $v['id_distrito'],
+            direccion: trim((string) $v['direccion'])
         ));
     }
 
-    public function desasociar_proveedor(Request $request, int|string $id_planta, int|string $id_proveedor): JsonResponse
+    public function editar_punto_llegada(Request $request, int|string $id): JsonResponse
     {
-        return response()->json(PlantasDestinoService::desasociar_proveedor(
-            (int) $id_planta,
-            (int) $id_proveedor
+        $validator = Validator::make($request->all(), [
+            'id_departamento' => 'required|integer|exists:departamento,id',
+            'id_provincia' => 'required|integer|exists:provincia,id',
+            'id_distrito' => 'required|integer|exists:distrito,id',
+            'direccion' => 'required|string|max:500',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(ApiResponse::error($validator->errors()->first()));
+        }
+
+        $v = $validator->validated();
+
+        return response()->json(PlantasDestinoService::editar_punto_llegada(
+            id: (int) $id,
+            id_departamento: (int) $v['id_departamento'],
+            id_provincia: (int) $v['id_provincia'],
+            id_distrito: (int) $v['id_distrito'],
+            direccion: trim((string) $v['direccion'])
+        ));
+    }
+
+    public function cambiar_estado_punto_llegada(Request $request, int|string $id): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'estado' => ['required', 'string', Rule::in(['Activo', 'Inactivo'])],
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(ApiResponse::error($validator->errors()->first()));
+        }
+
+        return response()->json(PlantasDestinoService::cambiar_estado_punto_llegada(
+            (int) $id,
+            (string) $request->estado
         ));
     }
 }

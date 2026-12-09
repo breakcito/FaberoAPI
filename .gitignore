@@ -23,3 +23,5 @@ Thumbs.db
 **/caddy
 frankenphp
 frankenphp-worker.php
+opencode.json
+settings.json

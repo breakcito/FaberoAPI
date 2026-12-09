@@ -3,6 +3,9 @@
 namespace App\Modules\Proveedores\Data;
 
 use App\Models\Proveedor;
+use App\Models\PuntoGuia;
+use App\Shared\Enums\_Generic\EstadoBase;
+use App\Shared\Enums\_Generic\TipoPuntoGuia;
 use Illuminate\Support\Facades\DB;
 
 class ProveedoresData
@@ -38,7 +41,17 @@ class ProveedoresData
                     contacto_proveedor ct
                 WHERE
                     ct.id_proveedor = pr.id
-            ) as cantidad_contactos
+            ) as cantidad_contactos,
+            (
+                SELECT
+                    COUNT(*)
+                FROM
+                    punto_guia pg
+                WHERE
+                    pg.id_proveedor = pr.id
+                    AND pg.tipo = "Partida"
+                    AND pg.estado = "Activo"
+            ) as cantidad_puntos_partida
         FROM
             proveedor pr
         WHERE 1 = 1
@@ -296,5 +309,109 @@ class ProveedoresData
             'correo' => $correo,
             'origen' => 'contacto',
         ];
+    }
+
+    public static function get_puntos_partida(int $id_proveedor): array
+    {
+        return DB::select('
+            SELECT
+                pg.id,
+                pg.id_proveedor,
+                pg.id_departamento,
+                dep.nombre AS departamento,
+                pg.id_provincia,
+                prov.nombre AS provincia,
+                pg.id_distrito,
+                dist.nombre AS distrito,
+                pg.tipo,
+                pg.direccion,
+                pg.estado
+            FROM
+                punto_guia pg
+            LEFT JOIN departamento dep ON dep.id = pg.id_departamento
+            LEFT JOIN provincia prov ON prov.id = pg.id_provincia
+            LEFT JOIN distrito dist ON dist.id = pg.id_distrito
+            WHERE
+                pg.id_proveedor = :id_proveedor
+                AND pg.tipo = :tipo
+                AND pg.estado != :eliminado
+            ORDER BY pg.id DESC
+        ', [
+            'id_proveedor' => $id_proveedor,
+            'tipo' => TipoPuntoGuia::Partida->value,
+            'eliminado' => EstadoBase::Eliminado->value,
+        ]);
+    }
+
+    public static function get_punto_partida_por_id(int $id): ?object
+    {
+        return DB::selectOne('
+            SELECT
+                pg.id,
+                pg.id_proveedor,
+                pg.id_departamento,
+                dep.nombre AS departamento,
+                pg.id_provincia,
+                prov.nombre AS provincia,
+                pg.id_distrito,
+                dist.nombre AS distrito,
+                pg.tipo,
+                pg.direccion,
+                pg.estado
+            FROM
+                punto_guia pg
+            LEFT JOIN departamento dep ON dep.id = pg.id_departamento
+            LEFT JOIN provincia prov ON prov.id = pg.id_provincia
+            LEFT JOIN distrito dist ON dist.id = pg.id_distrito
+            WHERE
+                pg.id = :id
+                AND pg.tipo = :tipo
+        ', [
+            'id' => $id,
+            'tipo' => TipoPuntoGuia::Partida->value,
+        ]);
+    }
+
+    public static function crear_punto_partida(
+        int $idProveedor,
+        int $idDepartamento,
+        int $idProvincia,
+        int $idDistrito,
+        string $direccion
+    ): int {
+        return PuntoGuia::insertGetId([
+            'id_departamento' => $idDepartamento,
+            'id_provincia' => $idProvincia,
+            'id_distrito' => $idDistrito,
+            'id_proveedor' => $idProveedor,
+            'id_cliente' => null,
+            'tipo' => TipoPuntoGuia::Partida->value,
+            'direccion' => $direccion,
+            'estado' => EstadoBase::Activo->value,
+        ]);
+    }
+
+    public static function editar_punto_partida(
+        int $id,
+        int $idDepartamento,
+        int $idProvincia,
+        int $idDistrito,
+        string $direccion
+    ): bool {
+        return PuntoGuia::where('id', $id)
+            ->where('tipo', TipoPuntoGuia::Partida->value)
+            ->update([
+                'id_departamento' => $idDepartamento,
+                'id_provincia' => $idProvincia,
+                'id_distrito' => $idDistrito,
+                'direccion' => $direccion,
+            ]) >= 0;
+    }
+
+    public static function cambiar_estado_punto_partida(int $id, string $estado): bool
+    {
+        return PuntoGuia::where('id', $id)
+            ->where('tipo', TipoPuntoGuia::Partida->value)
+            ->update(['estado' => $estado]) >= 0;
     }
 }

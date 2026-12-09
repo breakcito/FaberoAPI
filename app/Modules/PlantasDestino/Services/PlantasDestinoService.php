@@ -84,30 +84,71 @@ class PlantasDestinoService
         return ApiResponse::success($updated, 'Estado de la planta de destino cambiado correctamente');
     }
 
-    /* --- Asociación de Proveedores --- */
-
-    public static function get_proveedores_asociados(int $idPlanta): array
+    public static function get_puntos_llegada(int $id_cliente): array
     {
-        $data = PlantasDestinoData::get_proveedores_asociados($idPlanta);
+        $data = PlantasDestinoData::get_puntos_llegada($id_cliente);
 
-        return ApiResponse::success($data, 'Proveedores asociados obtenidos correctamente');
+        return ApiResponse::success($data, 'Puntos de llegada obtenidos correctamente');
     }
 
-    public static function asociar_proveedor(int $idPlanta, int $idProveedor): array
-    {
-        if (PlantasDestinoData::existe_asociacion($idPlanta, $idProveedor)) {
-            return ApiResponse::error('Este proveedor ya está asociado a esta planta destino');
+    public static function crear_punto_llegada(
+        int $id_cliente,
+        int $id_departamento,
+        int $id_provincia,
+        int $id_distrito,
+        string $direccion
+    ): array {
+        $cliente = PlantasDestinoData::get_planta_by_id($id_cliente);
+        if (empty((array) $cliente)) {
+            return ApiResponse::error('No se encontró el cliente.', 404);
         }
 
-        PlantasDestinoData::asociar_proveedor($idPlanta, $idProveedor);
+        $id = PlantasDestinoData::crear_punto_llegada(
+            $id_cliente,
+            $id_departamento,
+            $id_provincia,
+            $id_distrito,
+            $direccion
+        );
 
-        return ApiResponse::success(null, 'Proveedor asociado correctamente');
+        $punto = PlantasDestinoData::get_punto_llegada_por_id($id);
+
+        return ApiResponse::success($punto, 'Punto de llegada registrado correctamente');
     }
 
-    public static function desasociar_proveedor(int $idPlanta, int $idProveedor): array
-    {
-        PlantasDestinoData::desasociar_proveedor($idPlanta, $idProveedor);
+    public static function editar_punto_llegada(
+        int $id,
+        int $id_departamento,
+        int $id_provincia,
+        int $id_distrito,
+        string $direccion
+    ): array {
+        if (! PlantasDestinoData::get_punto_llegada_por_id($id)) {
+            return ApiResponse::error('No se encontró el punto de llegada.', 404);
+        }
 
-        return ApiResponse::success(null, 'Proveedor desasociado correctamente');
+        PlantasDestinoData::editar_punto_llegada(
+            $id,
+            $id_departamento,
+            $id_provincia,
+            $id_distrito,
+            $direccion
+        );
+
+        $punto = PlantasDestinoData::get_punto_llegada_por_id($id);
+
+        return ApiResponse::success($punto, 'Punto de llegada actualizado correctamente');
+    }
+
+    public static function cambiar_estado_punto_llegada(int $id, string $estado): array
+    {
+        if (! PlantasDestinoData::get_punto_llegada_por_id($id)) {
+            return ApiResponse::error('No se encontró el punto de llegada.', 404);
+        }
+
+        PlantasDestinoData::cambiar_estado_punto_llegada($id, $estado);
+        $punto = PlantasDestinoData::get_punto_llegada_por_id($id);
+
+        return ApiResponse::success($punto, 'Estado del punto de llegada actualizado correctamente');
     }
 }

@@ -12,9 +12,10 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::get('/{id}', 'get_planta');
         Route::patch('/{id}/estado', 'cambiar_estado_planta');
 
-        // Asociación con Proveedores
-        Route::get('/{id_planta}/proveedores', 'get_proveedores_asociados');
-        Route::post('/proveedores', 'asociar_proveedor');
-        Route::delete('/{id_planta}/proveedores/{id_proveedor}', 'desasociar_proveedor');
+        // Puntos de llegada
+        Route::get('/{id}/puntos-llegada', 'get_puntos_llegada');
+        Route::post('/puntos-llegada', 'crear_punto_llegada');
+        Route::put('/puntos-llegada/{id}', 'editar_punto_llegada');
+        Route::patch('/puntos-llegada/{id}/estado', 'cambiar_estado_punto_llegada');
     });
 });

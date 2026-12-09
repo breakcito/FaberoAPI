@@ -197,4 +197,71 @@ class ProveedoresService
 
         return ApiResponse::success($data, 'Contacto del proveedor obtenido correctamente');
     }
+
+    public static function get_puntos_partida(int $id_proveedor): array
+    {
+        $data = ProveedoresData::get_puntos_partida($id_proveedor);
+
+        return ApiResponse::success($data, 'Puntos de partida obtenidos correctamente');
+    }
+
+    public static function crear_punto_partida(
+        int $id_proveedor,
+        int $id_departamento,
+        int $id_provincia,
+        int $id_distrito,
+        string $direccion
+    ): array {
+        if (! ProveedoresData::get_proveedor_by_id($id_proveedor)) {
+            return ApiResponse::error('No se encontró el proveedor.', 404);
+        }
+
+        $id = ProveedoresData::crear_punto_partida(
+            $id_proveedor,
+            $id_departamento,
+            $id_provincia,
+            $id_distrito,
+            $direccion
+        );
+
+        $punto = ProveedoresData::get_punto_partida_por_id($id);
+
+        return ApiResponse::success($punto, 'Punto de partida registrado correctamente');
+    }
+
+    public static function editar_punto_partida(
+        int $id,
+        int $id_departamento,
+        int $id_provincia,
+        int $id_distrito,
+        string $direccion
+    ): array {
+        if (! ProveedoresData::get_punto_partida_por_id($id)) {
+            return ApiResponse::error('No se encontró el punto de partida.', 404);
+        }
+
+        ProveedoresData::editar_punto_partida(
+            $id,
+            $id_departamento,
+            $id_provincia,
+            $id_distrito,
+            $direccion
+        );
+
+        $punto = ProveedoresData::get_punto_partida_por_id($id);
+
+        return ApiResponse::success($punto, 'Punto de partida actualizado correctamente');
+    }
+
+    public static function cambiar_estado_punto_partida(int $id, string $estado): array
+    {
+        if (! ProveedoresData::get_punto_partida_por_id($id)) {
+            return ApiResponse::error('No se encontró el punto de partida.', 404);
+        }
+
+        ProveedoresData::cambiar_estado_punto_partida($id, $estado);
+        $punto = ProveedoresData::get_punto_partida_por_id($id);
+
+        return ApiResponse::success($punto, 'Estado del punto de partida actualizado correctamente');
+    }
 }

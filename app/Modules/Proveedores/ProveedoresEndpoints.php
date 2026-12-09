@@ -19,6 +19,10 @@ Route::middleware('auth.jwt.custom')->group(function () {
             Route::post('/contactos', 'crear_contacto');
             Route::put('/contactos/{id}', 'editar_contacto');
             Route::delete('/contactos/{id}', 'eliminar_contacto');
+            Route::get('/{id}/puntos-partida', 'get_puntos_partida');
+            Route::post('/puntos-partida', 'crear_punto_partida');
+            Route::put('/puntos-partida/{id}', 'editar_punto_partida');
+            Route::patch('/puntos-partida/{id}/estado', 'cambiar_estado_punto_partida');
         });
     });
 });
