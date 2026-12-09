@@ -11,7 +11,7 @@ class AreasData
     /**
      * Listar o obtener un área
      */
-    public static function get_areas(?int $id_area = null): array|object
+    public static function get_areas(?int $id_area = null, bool $con_cargos = false): array|object
     {
         $sql = '
         SELECT
@@ -34,21 +34,43 @@ class AreasData
             $sql .= ' AND a.id = :id_area';
             $params['id_area'] = $id_area;
 
-            return DB::selectOne($sql, $params) ?? (object) [];
+            $area = DB::selectOne($sql, $params) ?? (object) [];
+            if ($con_cargos && isset($area->id_area)) {
+                $area->cargos = CargosData::get_cargos(id_area: (int) $area->id_area);
+            }
+
+            return $area;
         }
 
         $sql .= ' AND a.estado = :estado ORDER BY a.nombre ASC';
         $params['estado'] = EstadoBase::Activo->value;
 
-        return DB::select($sql, $params);
+        $areas = DB::select($sql, $params);
+
+        if ($con_cargos && ! empty($areas)) {
+            $todosCargos = CargosData::get_cargos();
+            $cargosPorArea = [];
+
+            if (is_array($todosCargos)) {
+                foreach ($todosCargos as $cargo) {
+                    $cargosPorArea[(int) $cargo->id_area][] = $cargo;
+                }
+            }
+
+            foreach ($areas as $area) {
+                $area->cargos = $cargosPorArea[(int) $area->id_area] ?? [];
+            }
+        }
+
+        return $areas;
     }
 
     /**
      * Obtener área por ID
      */
-    public static function get_area_by_id(int $id_area): array|object
+    public static function get_area_by_id(int $id_area, bool $con_cargos = false): array|object
     {
-        return self::get_areas(id_area: $id_area);
+        return self::get_areas(id_area: $id_area, con_cargos: $con_cargos);
     }
 
     /**

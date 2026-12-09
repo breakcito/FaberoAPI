@@ -7,12 +7,25 @@ use App\Models\Usuario;
 class LoginData
 {
     /**
-     * Obtener usuario en base a su username
+     * Obtener usuario en base a su username y tipo de cuenta.
+     *
+     * Separa estrictamente las cuentas `Interno` (incluye filas legadas sin
+     * `tipo`) de las cuentas `Cliente` para no mezclar ambos portales de login.
      */
-    public static function get_usuario_by_username(string $username)
+    public static function get_usuario_by_username(string $username, string $tipo)
     {
-        return Usuario::where('username', $username)
-            ->first(['id', 'password', 'tipo']);
+        $query = Usuario::where('username', $username);
+
+        if ($tipo === 'Cliente') {
+            $query->where('tipo', 'Cliente');
+        } else {
+            $query->where(function ($q) {
+                $q->where('tipo', 'Interno')
+                    ->orWhereNull('tipo');
+            });
+        }
+
+        return $query->first(['id', 'password', 'tipo']);
     }
 
     /**

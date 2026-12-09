@@ -187,7 +187,7 @@ Endpoints del módulo:
 
 | Método | Ruta | Qué hace |
 |---|---|---|
-| `POST` | `/api/login/` | Login del personal (cualquier tipo de cuenta) |
+| `POST` | `/api/login/` | Login del personal: **solo** cuentas `Interno` |
 | `POST` | `/api/login/clientes` | Login del portal de clientes: **solo** cuentas `Cliente` |
 
 La respuesta trae `token`, `usuario`, `accesos` (nivel por nodo del árbol) y

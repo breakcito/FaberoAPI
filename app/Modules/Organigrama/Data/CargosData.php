@@ -78,6 +78,16 @@ class CargosData
     }
 
     /**
+     * Reasignar el área de un cargo (drag & drop entre áreas)
+     */
+    public static function actualizar_area_cargo(int $id_cargo, int $id_area): bool
+    {
+        return (bool) Cargo::where('id', $id_cargo)->update([
+            'id_area' => $id_area,
+        ]);
+    }
+
+    /**
      * Verificar duplicado en la misma área (excluye el cargo en edición)
      */
     public static function verificar_nombre_duplicado(string $nombre, int $id_area, ?int $except_id = null): bool

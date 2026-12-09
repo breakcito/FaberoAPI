@@ -16,6 +16,7 @@ Route::middleware('auth.jwt.custom')->group(function () {
             Route::get('/{id_area}', 'get_cargos');
             Route::post('/', 'crear_cargo');
             Route::put('/{id_cargo}', 'editar_cargo');
+            Route::patch('/{id_cargo}/area', 'actualizar_area_cargo');
             Route::patch('/{id_cargo}/estado', 'cambiar_estado_cargo');
         });
     });

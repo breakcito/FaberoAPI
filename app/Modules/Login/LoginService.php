@@ -15,20 +15,16 @@ class LoginService
     /**
      * Autenticar usuario y generar token JWT.
      *
-     * `$soloClientes` limita el acceso a las cuentas de tipo `Cliente`: es el
-     * login del portal de clientes, que no admite cuentas de personal.
+     * `$tipo` restringe la búsqueda al tipo de cuenta esperado (`Interno` para
+     * el login del personal, `Cliente` para el portal de clientes) sin mezclarlos.
      */
-    public static function login(string $username, string $password, bool $soloClientes = false): array
+    public static function login(string $username, string $password, string $tipo = 'Interno'): array
     {
-        // Buscamos al usuario
-        $user = LoginData::get_usuario_by_username($username);
+        // Buscamos al usuario únicamente dentro del tipo correspondiente
+        $user = LoginData::get_usuario_by_username($username, $tipo);
 
         if (! $user) {
-            return ApiResponse::error('Usuario incorreto');
-        }
-
-        if ($soloClientes && $user->tipo !== 'Cliente') {
-            return ApiResponse::error('Esta cuenta no es de tipo Cliente. Ingresa por el acceso de personal.');
+            return ApiResponse::error('Usuario incorrecto');
         }
 
         // Comparamos las contraseñas

@@ -11,9 +11,9 @@ class OrganigramaService
     /**
      * ÁREAS
      */
-    public static function get_areas(): array|object
+    public static function get_areas(bool $con_cargos = false): array|object
     {
-        $areas = AreasData::get_areas();
+        $areas = AreasData::get_areas(con_cargos: $con_cargos);
 
         return ApiResponse::success($areas);
     }
@@ -25,7 +25,7 @@ class OrganigramaService
         }
 
         $id = AreasData::crear_area($nombre);
-        $nueva = AreasData::get_area_by_id($id);
+        $nueva = AreasData::get_area_by_id($id, con_cargos: true);
 
         return ApiResponse::success($nueva, 'Área creada correctamente');
     }
@@ -44,7 +44,7 @@ class OrganigramaService
         }
 
         AreasData::actualizar_area($id_area, $nombre);
-        $editada = AreasData::get_area_by_id($id_area);
+        $editada = AreasData::get_area_by_id($id_area, con_cargos: true);
 
         return ApiResponse::success($editada, 'Área actualizada correctamente');
     }
@@ -92,6 +92,30 @@ class OrganigramaService
         $editado = CargosData::get_cargo_by_id($id_cargo);
 
         return ApiResponse::success($editado, 'Cargo actualizado correctamente');
+    }
+
+    /**
+     * Reasignar un cargo a otra área (drag & drop)
+     */
+    public static function actualizar_area_cargo(int $id_cargo, int $id_area): array|object
+    {
+        $cargo = CargosData::get_cargo_by_id($id_cargo);
+        if (! is_object($cargo) || ! isset($cargo->id_cargo)) {
+            return ApiResponse::error('El cargo no existe.');
+        }
+
+        if (! AreasData::existe_area($id_area)) {
+            return ApiResponse::error('El área destino no existe.');
+        }
+
+        if (CargosData::verificar_nombre_duplicado((string) $cargo->nombre, $id_area, $id_cargo)) {
+            return ApiResponse::error('Ya existe un cargo con este nombre en el área destino.');
+        }
+
+        CargosData::actualizar_area_cargo($id_cargo, $id_area);
+        $actualizado = CargosData::get_cargo_by_id($id_cargo);
+
+        return ApiResponse::success($actualizado, 'Cargo movido correctamente');
     }
 
     public static function cambiar_estado_cargo(int $id_cargo): array|object

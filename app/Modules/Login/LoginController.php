@@ -26,7 +26,8 @@ class LoginController extends Controller
 
         $result = LoginService::login(
             $request->input('username'),
-            $request->input('password')
+            $request->input('password'),
+            tipo: 'Interno'
         );
 
         return response()->json($result);
@@ -52,7 +53,7 @@ class LoginController extends Controller
         $result = LoginService::login(
             $request->input('username'),
             $request->input('password'),
-            soloClientes: true
+            tipo: 'Cliente'
         );
 
         return response()->json($result);
