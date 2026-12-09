@@ -84,7 +84,7 @@ class EmpleadosData
     public static function crear_empleado(
         int $id_empresa,
         string $nombre,
-        string $apellido,
+        string $apellido = '',
         ?int $id_area = null,
         ?int $id_cargo = null,
         ?string $dni = null,
@@ -117,7 +117,7 @@ class EmpleadosData
         int $id_empleado,
         int $id_empresa,
         string $nombre,
-        string $apellido,
+        string $apellido = '',
         ?int $id_area = null,
         ?int $id_cargo = null,
         ?string $dni = null,
