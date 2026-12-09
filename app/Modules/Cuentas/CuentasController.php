@@ -57,7 +57,7 @@ class CuentasController extends Controller
     public function crear_cuenta(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'id_rol' => 'required|exists:rol,id',
+            'id_rol' => 'nullable|exists:rol,id',
             'tipo' => 'required|in:Interno,Cliente',
             'id_empleado' => 'nullable|required_if:tipo,Interno|exists:empleado,id|unique:usuario,id_empleado',
             'id_cliente' => 'nullable|required_if:tipo,Cliente|exists:planta_destino,id',
@@ -68,7 +68,7 @@ class CuentasController extends Controller
             'sucursales.*' => 'integer|exists:sucursal,id',
             'permisos' => 'nullable|array',
             'permisos.*' => 'string|max:64',
-            'accesos' => 'nullable|array',
+            'accesos' => 'required_without:id_rol|array|min:1',
             'accesos.*.tipo' => 'required|in:menu,submenu,modulo',
             'accesos.*.id' => 'required|integer|min:1',
             'accesos.*.nivel_acceso' => 'required|in:Visor,Editor',
@@ -79,6 +79,8 @@ class CuentasController extends Controller
             'codigo.unique' => 'Este código ya está asignado a otro trabajador.',
             'username.unique' => 'El nombre de usuario ya está en uso.',
             'password.min' => 'La contraseña debe tener al menos 6 caracteres.',
+            'accesos.required_without' => 'Debe asignar acceso al menos a una vista.',
+            'accesos.min' => 'Debe asignar acceso al menos a una vista.',
         ]);
 
         if ($validator->fails()) {
@@ -88,7 +90,7 @@ class CuentasController extends Controller
         $v = $validator->validated();
 
         $result = CuentasService::crear_cuenta(
-            id_rol: (int) $v['id_rol'],
+            id_rol: isset($v['id_rol']) ? (int) $v['id_rol'] : null,
             tipo: (string) $v['tipo'],
             id_empleado: isset($v['id_empleado']) ? (int) $v['id_empleado'] : null,
             id_cliente: isset($v['id_cliente']) ? (int) $v['id_cliente'] : null,
@@ -109,7 +111,7 @@ class CuentasController extends Controller
     public function actualizar_cuenta(Request $request, int $id_usuario): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'id_rol' => 'required|exists:rol,id',
+            'id_rol' => 'nullable|exists:rol,id',
             'id_cliente' => 'nullable|exists:planta_destino,id',
             'codigo' => [
                 'nullable',
@@ -129,7 +131,7 @@ class CuentasController extends Controller
             'sucursales.*' => 'integer|exists:sucursal,id',
             'permisos' => 'nullable|array',
             'permisos.*' => 'string|max:64',
-            'accesos' => 'nullable|array',
+            'accesos' => 'nullable|array|min:1',
             'accesos.*.tipo' => 'required|in:menu,submenu,modulo',
             'accesos.*.id' => 'required|integer|min:1',
             'accesos.*.nivel_acceso' => 'required|in:Visor,Editor',
@@ -137,6 +139,7 @@ class CuentasController extends Controller
             'codigo.unique' => 'Este código ya está asignado a otro trabajador.',
             'username.unique' => 'El nombre de usuario ya está en uso.',
             'password.min' => 'La nueva contraseña debe tener al menos 6 caracteres.',
+            'accesos.min' => 'Debe asignar acceso al menos a una vista.',
         ]);
 
         if ($validator->fails()) {
@@ -147,7 +150,7 @@ class CuentasController extends Controller
 
         $result = CuentasService::actualizar_cuenta(
             id_usuario: $id_usuario,
-            id_rol: (int) $v['id_rol'],
+            id_rol: isset($v['id_rol']) ? (int) $v['id_rol'] : null,
             id_cliente: isset($v['id_cliente']) ? (int) $v['id_cliente'] : null,
             codigo: isset($v['codigo']) && $v['codigo'] !== '' ? (string) $v['codigo'] : null,
             username: (string) $v['username'],

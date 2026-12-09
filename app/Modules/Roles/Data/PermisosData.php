@@ -139,4 +139,40 @@ class PermisosData
     {
         ModuloRol::where('id_rol', $id_rol)->delete();
     }
+
+    /**
+     * Reemplaza todos los permisos de un rol en bloque (1 DELETE + 1 INSERT).
+     * Los nodos deben venir ya validados contra las hojas activas del árbol.
+     *
+     * @param  array<int, array{tipo: string, id: int}>  $permisos
+     */
+    public static function reemplazar_permisos_rol(int $id_rol, array $permisos): void
+    {
+        ModuloRol::where('id_rol', $id_rol)->delete();
+
+        if (empty($permisos)) {
+            return;
+        }
+
+        $vistos = [];
+        $filas = [];
+        foreach ($permisos as $permiso) {
+            $clave = $permiso['tipo'].':'.$permiso['id'];
+            if (isset($vistos[$clave])) {
+                continue;
+            }
+            $vistos[$clave] = true;
+
+            $filas[] = [
+                'id_rol' => $id_rol,
+                'id_menu' => $permiso['tipo'] === 'menu' ? $permiso['id'] : null,
+                'id_submenu' => $permiso['tipo'] === 'submenu' ? $permiso['id'] : null,
+                'id_modulo' => $permiso['tipo'] === 'modulo' ? $permiso['id'] : null,
+            ];
+        }
+
+        if (! empty($filas)) {
+            ModuloRol::insert($filas);
+        }
+    }
 }

@@ -194,4 +194,44 @@ class CuentasData
 
         return $ruc !== null ? (string) $ruc : null;
     }
+
+    /**
+     * Cantidad de usuarios que comparten un mismo rol.
+     */
+    public static function contar_usuarios_con_rol(int $id_rol): int
+    {
+        return (int) DB::table('usuario')->where('id_rol', $id_rol)->count();
+    }
+
+    /**
+     * Nombre completo del empleado para nombrar su rol interno.
+     */
+    public static function get_nombre_empleado(int $id_empleado): ?string
+    {
+        $emp = DB::table('empleado')
+            ->where('id', $id_empleado)
+            ->first(['nombre', 'apellido']);
+
+        if (! $emp) {
+            return null;
+        }
+
+        $nombre = trim(((string) ($emp->nombre ?? '')).' '.((string) ($emp->apellido ?? '')));
+
+        return $nombre !== '' ? $nombre : null;
+    }
+
+    /**
+     * Razón social del cliente (planta destino) para nombrar su rol interno.
+     */
+    public static function get_nombre_cliente(int $id_cliente): ?string
+    {
+        $razon = DB::table('planta_destino')
+            ->where('id', $id_cliente)
+            ->value('razon_social');
+
+        $nombre = trim((string) ($razon ?? ''));
+
+        return $nombre !== '' ? $nombre : null;
+    }
 }

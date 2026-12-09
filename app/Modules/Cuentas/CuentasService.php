@@ -4,6 +4,8 @@ namespace App\Modules\Cuentas;
 
 use App\Data\AccesoUsuarioData;
 use App\Modules\Cuentas\Data\CuentasData;
+use App\Modules\Roles\Data\PermisosData;
+use App\Modules\Roles\Data\RolesData;
 use App\Shared\Enums\_Generic\CodigoPermiso;
 use App\Shared\Enums\_Generic\NivelAcceso;
 use App\Shared\Helpers\ArchivoHelper;
@@ -65,7 +67,7 @@ class CuentasService
      * @param  array<int, array{tipo: string, id: int, nivel_acceso: string}>  $accesos
      */
     public static function crear_cuenta(
-        int $id_rol,
+        ?int $id_rol,
         string $tipo,
         ?int $id_empleado,
         ?int $id_cliente,
@@ -76,41 +78,64 @@ class CuentasService
         array $permisos = [],
         array $accesos = []
     ): array|object {
-        return DB::transaction(function () use ($id_rol, $tipo, $id_empleado, $id_cliente, $codigo, $username, $password, $sucursales, $permisos, $accesos) {
-            $esCliente = $tipo === 'Cliente';
+        try {
+            return DB::transaction(function () use ($id_rol, $tipo, $id_empleado, $id_cliente, $codigo, $username, $password, $sucursales, $permisos, $accesos) {
+                $esCliente = $tipo === 'Cliente';
+                $hojas = AccesoUsuarioData::get_hojas_del_arbol();
+                $accesosNormalizados = self::normalizar_accesos($accesos, $hojas);
 
-            // El usuario Cliente no tiene empleado: su identidad es el cliente.
-            $id_usuario = CuentasData::insert_usuario([
-                'id_rol' => $id_rol,
-                'id_empleado' => $esCliente ? null : $id_empleado,
-                'id_cliente' => $esCliente ? $id_cliente : null,
-                'tipo' => $tipo,
-                'codigo' => $esCliente ? null : $codigo,
-                'username' => $username,
-                'password' => Hash::make($password),
-                'password_plano' => $esCliente ? $password : null,
-                'estado' => 'Activo',
-                'permisos' => json_encode(CodigoPermiso::normalizar($permisos)),
-            ]);
+                // Si no se pasa rol explícito, se crea un rol exclusivo 1-a-1
+                // nombrado como el empleado (o cliente) y se puebla modulo_rol.
+                if ($id_rol === null) {
+                    if (empty($accesosNormalizados)) {
+                        return ApiResponse::error('Debe asignar acceso al menos a una vista.');
+                    }
 
-            if (! $esCliente) {
-                CuentasData::reemplazar_sucursales($id_usuario, $sucursales);
-            }
+                    $nombreRol = self::resolver_nombre_rol($tipo, $id_empleado, $id_cliente, $username);
+                    $id_rol = RolesData::crear_rol([
+                        'nombre' => $nombreRol,
+                        'descripcion' => "Rol exclusivo de la cuenta {$username}",
+                        'estado' => 'Activo',
+                    ]);
 
-            // La UI solo asigna nivel en las vistas del rol: el resto se
-            // guarda como Visor. El cliente queda siempre en Visor.
-            $accesos = self::completar_con_fallback($accesos, $esCliente);
+                    PermisosData::reemplazar_permisos_rol($id_rol, $accesosNormalizados);
+                }
 
-            AccesoUsuarioData::reemplazar_accesos($id_usuario, $accesos);
+                // El usuario Cliente no tiene empleado: su identidad es el cliente.
+                $id_usuario = CuentasData::insert_usuario([
+                    'id_rol' => $id_rol,
+                    'id_empleado' => $esCliente ? null : $id_empleado,
+                    'id_cliente' => $esCliente ? $id_cliente : null,
+                    'tipo' => $tipo,
+                    'codigo' => $esCliente ? null : $codigo,
+                    'username' => $username,
+                    'password' => Hash::make($password),
+                    'password_plano' => $esCliente ? $password : null,
+                    'estado' => 'Activo',
+                    'permisos' => json_encode(CodigoPermiso::normalizar($permisos)),
+                ]);
 
-            $creado = CuentasData::get_usuario_by_id($id_usuario);
-            if ($creado) {
-                $creado->sucursales = $esCliente ? [] : $sucursales;
-                $creado->permisos = CodigoPermiso::decodificar($creado->permisos);
-            }
+                if (! $esCliente) {
+                    CuentasData::reemplazar_sucursales($id_usuario, $sucursales);
+                }
 
-            return ApiResponse::success($creado, 'Cuenta creada correctamente.');
-        });
+                // El resto de vistas del árbol se guarda como Visor (fallback).
+                // El cliente queda siempre en Visor.
+                $accesosCompletos = self::completar_con_fallback($accesosNormalizados, $esCliente, $hojas);
+
+                AccesoUsuarioData::reemplazar_accesos($id_usuario, $accesosCompletos);
+
+                $creado = CuentasData::get_usuario_by_id($id_usuario);
+                if ($creado) {
+                    $creado->sucursales = $esCliente ? [] : $sucursales;
+                    $creado->permisos = CodigoPermiso::decodificar($creado->permisos);
+                }
+
+                return ApiResponse::success($creado, 'Cuenta creada correctamente.');
+            });
+        } catch (\DomainException $e) {
+            return ApiResponse::error($e->getMessage());
+        }
     }
 
     /**
@@ -125,7 +150,7 @@ class CuentasService
      */
     public static function actualizar_cuenta(
         int $id_usuario,
-        int $id_rol,
+        ?int $id_rol,
         ?int $id_cliente,
         ?string $codigo,
         string $username,
@@ -135,49 +160,84 @@ class CuentasService
         ?array $permisos = null,
         ?array $accesos = null
     ): array|object {
-        return DB::transaction(function () use ($id_usuario, $id_rol, $id_cliente, $codigo, $username, $password, $estado, $sucursales, $permisos, $accesos) {
-            $usuario = CuentasData::get_usuario_by_id($id_usuario);
+        try {
+            return DB::transaction(function () use ($id_usuario, $id_rol, $id_cliente, $codigo, $username, $password, $estado, $sucursales, $permisos, $accesos) {
+                $usuario = CuentasData::get_usuario_by_id($id_usuario);
 
-            if (! $usuario) {
-                return ApiResponse::error('La cuenta no existe.');
-            }
+                if (! $usuario) {
+                    return ApiResponse::error('La cuenta no existe.');
+                }
 
-            $esCliente = $usuario->tipo === 'Cliente';
+                $esCliente = $usuario->tipo === 'Cliente';
+                $idRolFinal = $id_rol ?? (int) $usuario->id_rol;
+                $hojas = $accesos !== null ? AccesoUsuarioData::get_hojas_del_arbol() : null;
+                $accesosNormalizados = ($accesos !== null && $hojas !== null)
+                    ? self::normalizar_accesos($accesos, $hojas)
+                    : null;
 
-            $updateData = [
-                'id_rol' => $id_rol,
-                'id_cliente' => $esCliente ? $id_cliente : null,
-                'codigo' => $esCliente ? null : $codigo,
-                'username' => $username,
-            ];
+                // En modo rol propio (sin id_rol explícito), sincroniza modulo_rol.
+                // Si el rol actual es compartido por más de un usuario, se crea uno
+                // exclusivo para no alterar las vistas de las demás cuentas.
+                if ($id_rol === null && $accesosNormalizados !== null) {
+                    if (empty($accesosNormalizados)) {
+                        return ApiResponse::error('Debe asignar acceso al menos a una vista.');
+                    }
 
-            if (! empty($password)) {
-                $updateData['password'] = Hash::make($password);
-                $updateData['password_plano'] = $esCliente ? $password : null;
-            }
+                    $idRolActual = (int) $usuario->id_rol;
+                    if (CuentasData::contar_usuarios_con_rol($idRolActual) > 1) {
+                        $nombreRol = self::resolver_nombre_rol(
+                            (string) $usuario->tipo,
+                            $usuario->id_empleado ? (int) $usuario->id_empleado : null,
+                            $esCliente ? ($id_cliente ?? ($usuario->id_cliente ? (int) $usuario->id_cliente : null)) : null,
+                            $username
+                        );
+                        $idRolFinal = RolesData::crear_rol([
+                            'nombre' => $nombreRol,
+                            'descripcion' => "Rol exclusivo de la cuenta {$username}",
+                            'estado' => 'Activo',
+                        ]);
+                    }
 
-            if (! empty($estado)) {
-                $updateData['estado'] = $estado;
-            }
+                    PermisosData::reemplazar_permisos_rol($idRolFinal, $accesosNormalizados);
+                }
 
-            if ($permisos !== null) {
-                $updateData['permisos'] = json_encode(CodigoPermiso::normalizar($permisos));
-            }
+                $updateData = [
+                    'id_rol' => $idRolFinal,
+                    'id_cliente' => $esCliente ? $id_cliente : null,
+                    'codigo' => $esCliente ? null : $codigo,
+                    'username' => $username,
+                ];
 
-            CuentasData::update_usuario($id_usuario, $updateData);
+                if (! empty($password)) {
+                    $updateData['password'] = Hash::make($password);
+                    $updateData['password_plano'] = $esCliente ? $password : null;
+                }
 
-            if (! $esCliente && $sucursales !== null) {
-                CuentasData::reemplazar_sucursales($id_usuario, $sucursales);
-            }
+                if (! empty($estado)) {
+                    $updateData['estado'] = $estado;
+                }
 
-            if ($accesos !== null) {
-                $accesos = self::completar_con_fallback($accesos, $esCliente);
+                if ($permisos !== null) {
+                    $updateData['permisos'] = json_encode(CodigoPermiso::normalizar($permisos));
+                }
 
-                AccesoUsuarioData::reemplazar_accesos($id_usuario, $accesos);
-            }
+                CuentasData::update_usuario($id_usuario, $updateData);
 
-            return ApiResponse::success(null, 'Cuenta actualizada correctamente.');
-        });
+                if (! $esCliente && $sucursales !== null) {
+                    CuentasData::reemplazar_sucursales($id_usuario, $sucursales);
+                }
+
+                if ($accesosNormalizados !== null && $hojas !== null) {
+                    $accesosCompletos = self::completar_con_fallback($accesosNormalizados, $esCliente, $hojas);
+
+                    AccesoUsuarioData::reemplazar_accesos($id_usuario, $accesosCompletos);
+                }
+
+                return ApiResponse::success(null, 'Cuenta actualizada correctamente.');
+            });
+        } catch (\DomainException $e) {
+            return ApiResponse::error($e->getMessage());
+        }
     }
 
     /**
@@ -291,7 +351,9 @@ class CuentasService
         }
 
         // Las vistas sin asignar quedan en Visor; el cliente, siempre.
-        $nivel = self::completar_con_fallback($accesos, $usuario->tipo === 'Cliente');
+        $hojas = AccesoUsuarioData::get_hojas_del_arbol();
+        $accesosNormalizados = self::normalizar_accesos($accesos, $hojas);
+        $nivel = self::completar_con_fallback($accesosNormalizados, $usuario->tipo === 'Cliente', $hojas);
 
         AccesoUsuarioData::reemplazar_accesos($id_usuario, $nivel);
 
@@ -324,17 +386,24 @@ class CuentasService
     }
 
     /**
-     * Normaliza los accesos recibidos: solo nodos del árbol y niveles válidos.
+     * Normaliza los accesos recibidos en memoria contra las hojas válidas del árbol
+     * (sin disparar consultas N+1).
      *
      * @param  array<int, array{tipo: string, id: int, nivel_acceso: string}>  $accesos
+     * @param  array<int, array{tipo: string, id: int}>  $hojas
      * @return array<int, array{tipo: string, id: int, nivel_acceso: string}>
      */
-    private static function normalizar_accesos(array $accesos): array
+    private static function normalizar_accesos(array $accesos, array $hojas): array
     {
         $validos = array_map(
             fn (NivelAcceso $n) => $n->value,
             NivelAcceso::cases()
         );
+
+        $hojasSet = [];
+        foreach ($hojas as $hoja) {
+            $hojasSet[$hoja['tipo'].':'.$hoja['id']] = true;
+        }
 
         $normalizado = [];
         foreach ($accesos as $acceso) {
@@ -350,7 +419,7 @@ class CuentasService
                 continue;
             }
 
-            if ($id < 1 || ! AccesoUsuarioData::nodo_existe($tipo, $id)) {
+            if ($id < 1 || ! isset($hojasSet[$tipo.':'.$id])) {
                 continue;
             }
 
@@ -367,22 +436,22 @@ class CuentasService
     /**
      * Completa los accesos sobre TODAS las vistas del árbol.
      *
-     * La UI solo asigna nivel en las vistas a las que el rol tiene acceso; el
-     * resto se guarda como `Visor` (fallback): se consultan, pero no se
-     * escribe en ellas. Las cuentas de cliente quedan siempre en `Visor`.
+     * Las vistas que no vengan en `$accesosNormalizados` se guardan como `Visor`
+     * (fallback). Las cuentas de cliente quedan siempre en `Visor`.
      *
-     * @param  array<int, array{tipo: string, id: int, nivel_acceso: string}>  $accesos
+     * @param  array<int, array{tipo: string, id: int, nivel_acceso: string}>  $accesosNormalizados
+     * @param  array<int, array{tipo: string, id: int}>  $hojas
      * @return array<int, array{tipo: string, id: int, nivel_acceso: string}>
      */
-    private static function completar_con_fallback(array $accesos, bool $esCliente): array
+    private static function completar_con_fallback(array $accesosNormalizados, bool $esCliente, array $hojas): array
     {
         $asignados = [];
-        foreach (self::normalizar_accesos($accesos) as $acceso) {
+        foreach ($accesosNormalizados as $acceso) {
             $asignados[$acceso['tipo'].':'.$acceso['id']] = $acceso['nivel_acceso'];
         }
 
         $completos = [];
-        foreach (AccesoUsuarioData::get_hojas_del_arbol() as $hoja) {
+        foreach ($hojas as $hoja) {
             $clave = $hoja['tipo'].':'.$hoja['id'];
 
             $completos[] = [
@@ -395,5 +464,25 @@ class CuentasService
         }
 
         return $completos;
+    }
+
+    /**
+     * Nombre para el rol exclusivo de la cuenta: nombre del empleado (o razón
+     * social del cliente) recortado al límite de `rol.nombre` (64 chars).
+     */
+    private static function resolver_nombre_rol(
+        string $tipo,
+        ?int $id_empleado,
+        ?int $id_cliente,
+        string $username
+    ): string {
+        $nombre = null;
+        if ($tipo === 'Cliente' && $id_cliente !== null) {
+            $nombre = CuentasData::get_nombre_cliente($id_cliente);
+        } elseif ($id_empleado !== null) {
+            $nombre = CuentasData::get_nombre_empleado($id_empleado);
+        }
+
+        return mb_substr($nombre ?: $username, 0, 64);
     }
 }
