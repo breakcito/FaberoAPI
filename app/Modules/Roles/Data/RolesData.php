@@ -26,11 +26,23 @@ class RolesData
 
     /**
      * Guardar un nuevo rol en la base de datos
+     *
+     * @param  array{nombre: string, descripcion: ?string, estado: string}  $data
      */
     public static function crear_rol(array $data): int
     {
         $rol = Rol::create($data);
 
         return $rol->id;
+    }
+
+    /**
+     * Actualizar nombre y descripción de un rol
+     *
+     * @param  array{nombre: string, descripcion: ?string}  $data
+     */
+    public static function actualizar_rol(int $id, array $data): bool
+    {
+        return (bool) Rol::where('id', $id)->update($data);
     }
 }

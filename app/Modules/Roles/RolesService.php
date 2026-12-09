@@ -104,4 +104,56 @@ class RolesService
             return ApiResponse::error('Error al actualizar los permisos: '.$e->getMessage());
         }
     }
+
+    /**
+     * Actualiza nombre, descripción y permisos de un rol (diff multi-nivel).
+     *
+     * @param  array{nombre: string, descripcion?: ?string, permisos: array<int, array{tipo: string, id: int}>}  $data
+     */
+    public static function actualizar_rol(int $id_rol, array $data)
+    {
+        try {
+            return DB::transaction(function () use ($id_rol, $data) {
+                $existente = RolesData::get_rol_by_id($id_rol);
+                if (! $existente) {
+                    return ApiResponse::error('El rol no existe.');
+                }
+
+                $descripcion = isset($data['descripcion']) ? trim((string) $data['descripcion']) : '';
+
+                RolesData::actualizar_rol($id_rol, [
+                    'nombre' => trim((string) $data['nombre']),
+                    'descripcion' => $descripcion !== '' ? $descripcion : null,
+                ]);
+
+                $actuales = PermisosData::get_permisos_por_rol($id_rol);
+                $permisos_nuevos = $data['permisos'];
+
+                $keyOf = fn ($p) => $p['tipo'].':'.$p['id'];
+                $setActual = array_map($keyOf, $actuales);
+                $setNuevo = array_map($keyOf, $permisos_nuevos);
+
+                $agregar = array_diff($setNuevo, $setActual);
+                $eliminar = array_diff($setActual, $setNuevo);
+
+                foreach ($agregar as $k) {
+                    [$tipo, $id] = explode(':', $k);
+                    PermisosData::asignar_permiso_a_rol($id_rol, (int) $id, $tipo);
+                }
+
+                foreach ($eliminar as $k) {
+                    [$tipo, $id] = explode(':', $k);
+                    PermisosData::eliminar_permiso_de_rol($id_rol, (int) $id, $tipo);
+                }
+
+                $rolActualizado = RolesData::get_rol_by_id($id_rol);
+
+                return ApiResponse::success($rolActualizado, 'Rol actualizado correctamente.');
+            });
+        } catch (\DomainException $e) {
+            return ApiResponse::error($e->getMessage());
+        } catch (\Exception $e) {
+            return ApiResponse::error('Error al actualizar el rol: '.$e->getMessage());
+        }
+    }
 }
