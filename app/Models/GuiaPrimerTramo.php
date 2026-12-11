@@ -11,48 +11,61 @@ class GuiaPrimerTramo extends Model
     public $timestamps = false;
 
     protected $fillable = [
-        'id_sucursal',
-        'id_proveedor',
-        'id_concesion',
+        'id_recepcion_unidad', // de que vehiculo es esta guia
+        //
+        'id_sucursal', // en que sucursal de la empresa se dio
+        'id_proveedor', // el proveedor que emitio estas guias
+        //
+        'id_concesion', // listar como destacadas aquellas concesiones relacionadas al proveedor en la tabla concesion_proveedor pero luego listar las demas restantes
+        // datos que deben concidir siempre con los datos de la tabla de recepcion_unidad
         'id_conductor',
         'id_vehiculo',
         'id_empresa_transporte',
         'id_vehiculo_carreta',
-        'id_empresa_transporte_carreta',
-        'motivo_traslado',
-        'condicion_ingreso',
+        'id_empresa_transporte_carreta', // en la recepcion no se indica esto asi que es excliusivo de las guias
+        //
+        'id_empleado_registro',
+        'motivo_traslado', // Venta | Otros Servicios
+        //
+        'documentos', // json : 
+        /**
+         * {
+            "guia_remitente": {
+            "url": "",
+            "path_relativo": "",
+            "nombre_original": "",
+            "extension": ""
+            },
+            "guia_transportista": {
+            "url": "",
+            "path_relativo": "",
+            "nombre_original": "",
+            "extension": ""
+            },
+            "nota_no_conformidad": {
+            "url": "",
+            "path_relativo": "",
+            "nombre_original": "",
+            "extension": ""
+            }
+            }
+         */
+        // fechas que pone el usuario
         'fecha_inicio_traslado',
         'fecha_emision',
         'fecha_en_planta',
+        // guias
         'guia_remitente',
         'guia_transportista',
         'sin_guia_transportista',
-        'documentos',
-        'id_recepcion_unidad',
-        'con_no_conformidad',
-        'peso_guia_remision',
-        'peso_vehicular_total',
-        'id_empleado_registro',
-        'log_cambios',
+        //
+        'log_cambios', // en caso de edicion
+        //
+        'con_no_conformidad', // bool
+        'peso_guia_remision', // lo que dice la guia que trae el carro
+        'peso_vehicular_total', // la suma del peso neto de balanza de los items elegidos
+        //
         'created_at',
+        'estado', // estadobase
     ];
-
-    protected $casts = [
-        'documentos' => 'array',
-        'id_recepcion_unidad' => 'integer',
-        'con_no_conformidad' => 'boolean',
-        'peso_guia_remision' => 'float',
-        'peso_vehicular_total' => 'float',
-        'fecha_inicio_traslado' => 'datetime',
-        'fecha_emision' => 'datetime',
-        'fecha_en_planta' => 'datetime',
-        'sin_guia_transportista' => 'boolean',
-        'id_empleado_registro' => 'integer',
-        'log_cambios' => 'array',
-    ];
-
-    public function recepcionUnidad(): \Illuminate\Database\Eloquent\Relations\BelongsTo
-    {
-        return $this->belongsTo(RecepcionUnidad::class, 'id_recepcion_unidad');
-    }
 }
