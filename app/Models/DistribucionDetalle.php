@@ -11,41 +11,28 @@ class DistribucionDetalle extends Model
     public $timestamps = false;
 
     protected $fillable = [
-        'id_distribucion',
+        'id_recepcion_unidad',
         'id_despacho_detalle',
-        'numero_particion',
-        'peso_tomado',
-        'peso_tara',
-        'fecha_hora_peso_tara',
-        'peso_bruto',
-        'fecha_hora_peso_bruto',
-        'peso_neto',
         'id_ticket_balanza',
-        'peso_neto_cliente',
-        'codigo_cliente',
-        'ley_oro_cliente',
-        'ley_plata_cliente',
-        'ley_humedad_cliente',
-        'esta_valorizado_oro',
-        'esta_valorizado_plata',
+        //
+        'numero_particion', // la particion 1, 2, 3... null cuando es todo el lote o todo el blending
+        'peso_tomado', // es el peso aproximado que ira en el carro - 1000kg
+        // informacion registrada en balanza
+        'peso_tara', // peso del vehiculo
+        'fecha_hora_peso_tara',
+        'peso_tara_confirmado', //  bool - saber si se confirmo el peso
+        //
+        'peso_bruto', // peso del vehiculo luego de cargarle mineral
+        'fecha_hora_peso_bruto',
+        'peso_bruto_confirmado', //  bool - saber si se confirmo el peso
+        //
+        'peso_neto', // peso bruto - tara
         'observaciones',
-    ];
-
-    protected $casts = [
-        'id_distribucion' => 'integer',
-        'id_despacho_detalle' => 'integer',
-        'numero_particion' => 'integer',
-        'peso_tomado' => 'float',
-        'peso_tara' => 'float',
-        'peso_bruto' => 'float',
-        'peso_neto' => 'float',
-        'peso_neto_cliente' => 'float',
-        'codigo_cliente' => 'string',
-        'ley_oro_cliente' => 'float',
-        'ley_plata_cliente' => 'float',
-        'ley_humedad_cliente' => 'float',
-        'esta_valorizado_oro' => 'boolean',
-        'esta_valorizado_plata' => 'boolean',
-        'observaciones' => 'string',
+        // informacion que entrega el cliente cuando le llega el mineral
+        'peso_neto_cliente', // el peso que dice que tiene 
+        'codigo_cliente', // el codigo que le ponen
+        'ley_oro_cliente', // la ley de oro que ellos analizan
+        'ley_plata_cliente', // la ley de plata que ellos analizan
+        'ley_humedad_cliente', // la ley de humedad que ellos analizan
     ];
 }

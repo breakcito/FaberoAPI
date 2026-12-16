@@ -16,12 +16,15 @@ class Despacho extends Model
         //
         'id_empleado_registro',
         'id_empleado_anulacion',
+        'id_empleado_fin', // quien finaliza/termina el despacho
         //
         'correlativo', // <año>-DES-<numero correlativo>: 26-DES-003
         'numero_correlativo', // 3
         //
         'fecha_hora_anulacion',
-        'es_anulado',
+        'es_anulado',// bool
+        'esta_finalizado', // bool
+        'fecha_hora_fin', // fecha/hora de cuando se finaliza el despacho
         'created_at',
     ];
 }

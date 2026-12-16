@@ -4,26 +4,6 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-/**
- * Modelo que representa la recepción de unidades.
- *
- * Los proveedores de la carga viven en `proveedor_recepcion` (tabla puente)
- * y las guías por proveedor en la columna JSON `guias`:
- *
- * [
- *   {
- *     "id_proveedor": 1,
- *     "guia_remitente": "",
- *     "guia_transportista": "",
- *     "guia_remitente_archivo": null,
- *     "guia_transportista_archivo": null
- *   }
- * ]
- *
- * La columna JSON `guias_salida` guarda las guías de salida con la misma
- * estructura por proveedor, y `estado_ingreso` el estado de la unidad al
- * ingresar a planta.
- */
 class RecepcionUnidad extends Model
 {
     protected $table = 'recepcion_unidad';
@@ -31,56 +11,45 @@ class RecepcionUnidad extends Model
     public $timestamps = false;
 
     protected $fillable = [
-        'id_distribucion',
-        'id_empleado_recepcion',
-        'id_vehiculo',
-        'id_vehiculo_carreta',
+        'id_sucursal', // a que sucursal llego
+        //
+        'id_despacho', // para saber de que despacho de mineral viene esta recepcion/vehiculo
+        //
+        'id_empleado_autoriza', // ara saber quien realizo la programacion y si no es una programacion, para indicar quien esta autorizando este ingreso
+        'id_empleado_recepcion', //  para saber quien confirmo o registro la llegada del vehiculo - el vigilante
+        //
         'id_empresa_transporte',
-        'id_tipo_vehiculo',
         'id_conductor',
-        'tipo_ingreso',
+        'id_vehiculo',
+        'id_tipo_vehiculo',
+        'id_vehiculo_carreta', //  es la placa 2
+        'id_ticket_recepcion_unidades', // el nro de ticket que tiene esta recepcion
+        //
+        'tipo_ingreso', // Recepción de Mineral / Despacho de Mineral
+        'es_recepcion_ficticia', // bool - true si es un registro de una recepcion de mineral fantasma para simular lo que esta en el papel aunque no sea esa la realidad, es un ingreso falso
+        //
+        'es_programacion', // bool - si este ingreso ha sido programado
+        'fecha_estimada_llegada', // cuando aprox podria llegar si esta programado
+        // solo si es por un despacho 
+        'fecha_llegada_cliente',
+        'estado_despacho', // En Espera (por default), En Planta, Salió de Planta, Llegó al Cliente
+        //
         'fecha_hora_ingreso',
-        'evidencias',
-        'observacion',
-        'log_cambios',
-        'estado',
-        'estado_salida',
+        'estado_ingreso', // Con Carga / Vacío
+        'evidencias', // json de evidencias de ingreso
+        'observacion', // observacion de ingreso
+        //
+        'estado_pesaje', // Sin Pesar / En Proceso / Pesado
+        'fecha_hora_inicio_pesaje', // cuando inician el pesaje
+        'fecha_hora_final_pesaje', // cuando finaliza el pesaje
+        //
+        'estado_salida', // Con Carga / Vacío
         'fecha_hora_salida',
         'observacion_salida',
-        'id_sucursal',
-        'fecha_hora_inicio_pesaje',
-        'fecha_hora_final_pesaje',
-        'estado_pesaje',
-        'id_empleado_autoriza',
-        'es_programacion',
-        'fecha_estimada_llegada',
-        'guias',
-        'guias_salida',
-        'estado_ingreso',
-        'es_recepcion_ficticia',
-        'id_ticket_recepcion_unidades',
-        'campos_bloqueados',
+        //
+        'estado', // En Planta / Fuera de Planta
+        //
+        'log_cambios', // las ediciones realizadas
+        'campos_bloqueados', // array de string con el nombre de las columnas que el area de vigilancia no puede editar
     ];
-
-    protected $casts = [
-        'evidencias' => 'array',
-        'log_cambios' => 'array',
-        'es_recepcion_ficticia' => 'boolean',
-        'campos_bloqueados' => 'array',
-        'guias' => 'array',
-        'guias_salida' => 'array',
-    ];
-
-    public function guiasPrimerTramo(): \Illuminate\Database\Eloquent\Relations\HasMany
-    {
-        return $this->hasMany(GuiaPrimerTramo::class, 'id_recepcion_unidad');
-    }
-
-    /**
-     * Proveedores de la carga que trajo esta unidad (uno por fila).
-     */
-    public function proveedores(): \Illuminate\Database\Eloquent\Relations\HasMany
-    {
-        return $this->hasMany(ProveedorRecepcion::class, 'id_recepcion_unidad');
-    }
 }
