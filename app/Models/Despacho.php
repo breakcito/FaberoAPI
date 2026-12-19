@@ -12,7 +12,8 @@ class Despacho extends Model
 
     protected $fillable = [
         'id_empresa', //  que empresa hace la venta, fabero o darme. Autoelegir Fabero en base al ID
-        'id_planta_destino', // a que planta/cliente va la carga
+        'id_cliente', // a que planta/cliente va la carga
+        'id_punto_destino', // a donde va la carga
         //
         'id_empleado_registro',
         'id_empleado_anulacion',

@@ -4,14 +4,14 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-class CuentaBancariaPlantaDestino extends Model
+class CuentaBancariaCliente extends Model
 {
-    protected $table = 'cuenta_bancaria_planta_destino';
+    protected $table = 'cuenta_bancaria_cliente';
 
     public $timestamps = false;
 
     protected $fillable = [
-        'id_planta_destino',
+        'id_cliente',
         'id_banco',
         'moneda',
         'numero_cuenta',

@@ -452,7 +452,7 @@ class RecepcionUnidadesController extends Controller
 
     /**
      * Generar un nuevo lote para la recepción de unidad indicada.
-     * El backend debe retornar el correlativo asignado (ej. LOT-26-00005).
+     * El backend debe retornar el correlativo asignado (ej. LT-26-00005).
      */
     public function crear_lote(int $id): JsonResponse
     {

@@ -3,8 +3,6 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Blending extends Model
 {
@@ -13,48 +11,31 @@ class Blending extends Model
     public $timestamps = false;
 
     protected $fillable = [
+        'id_empresa', // siempre el id 1 de fabero
         'id_empleado_registro',
-        'id_empresa',
-        'correlativo',
-        'numero_correlativo',
-        'fecha_hora_blending',
-        'evidencias',
+        'id_empleado_confirma',
+        //
+        'correlativo', // <año>-BL-<XXX> : 26-BL-003
+        'numero_correlativo', // 3
+        //
+        'fecha_hora_blending', // lo pone el usuario
         'observacion',
-        'peso_neto',
-        'peso_actual',
-        'ley_oro',
-        'ley_plata',
-        'ley_humedad',
+        'notas',
+        //
+        'fecha_hora_confirmacion',
+        'esta_confirmado',
+        //
+        'peso_neto', // el total mezclado/acumulado
+        'peso_actual', // va disminuyendo a medida que se va utilizando en otros blends o despachos o aumentando si se agregan lotes o disminuir si se quitan lotes. 
+        //
+        'ley_oro', // onzas por tonelada
+        'ley_plata', // // onzas por tonelada
+        'ley_humedad', // porcentaje
+        'ley_recuperacion', // porcentaje
+        //
+        'evidencias',
+        //
         'log_cambios',
         'created_at',
     ];
-
-    protected $casts = [
-        'id_empleado_registro' => 'integer',
-        'id_empresa' => 'integer',
-        'fecha_hora_blending' => 'datetime',
-        'evidencias' => 'array',
-        'peso_neto' => 'float',
-        'peso_actual' => 'float',
-        'ley_oro' => 'float',
-        'ley_plata' => 'float',
-        'ley_humedad' => 'float',
-        'log_cambios' => 'array',
-        'created_at' => 'datetime',
-    ];
-
-    public function empleadoRegistro(): BelongsTo
-    {
-        return $this->belongsTo(Empleado::class, 'id_empleado_registro');
-    }
-
-    public function empresa(): BelongsTo
-    {
-        return $this->belongsTo(Empresa::class, 'id_empresa');
-    }
-
-    public function detalles(): HasMany
-    {
-        return $this->hasMany(BlendingDetalle::class, 'id_blending');
-    }
 }

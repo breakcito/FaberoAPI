@@ -174,7 +174,7 @@ class RecepcionMineralService
     private static function generar_correlativo_lote(string $condicionIngreso, int $idEmpresa): array
     {
         $isComercial = $condicionIngreso === CondicionIngreso::Comercializacion->value;
-        $prefijo = $isComercial ? 'FB' : 'LOT';
+        $prefijo = $isComercial ? 'FB' : 'LT';
         $filtros = $isComercial
             ? ['id_empresa' => $idEmpresa, 'condicion_ingreso' => CondicionIngreso::Comercializacion->value]
             : ['condicion_ingreso' => ['!=', CondicionIngreso::Comercializacion->value]];
@@ -686,7 +686,7 @@ class RecepcionMineralService
             ];
 
             // Regenerar el correlativo: el prefijo depende de la condición de
-            // ingreso (FB = comercialización, LOT = otros servicios).
+            // ingreso (FB = comercialización, LT = otros servicios).
             //
             // `con_codigo_temporal` ya no sirve para esto: ahora significa
             // "pendiente de muestreo" y es `true` en todos los lotes. La marca

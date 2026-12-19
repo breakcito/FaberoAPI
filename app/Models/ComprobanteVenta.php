@@ -16,7 +16,7 @@ class ComprobanteVenta extends Model
 
     protected $fillable = [
         'id_empresa',
-        'id_planta_destino',
+        'id_cliente',
         'id_tipo_cambio',
         'id_empleado_registro',
         'id_empleado_anulacion',

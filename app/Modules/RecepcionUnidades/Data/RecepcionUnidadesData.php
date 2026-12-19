@@ -1078,7 +1078,7 @@ class RecepcionUnidadesData
 
         $correlativoData = CorrelativoHelper::generar(
             tabla: 'lote_mineral',
-            prefijo: 'LOT',
+            prefijo: 'LT',
             filtros: [],
             longitudCeros: 3,
             reseteo: Periodo::Anual,

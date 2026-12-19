@@ -25,7 +25,7 @@ class RecepcionUnidad extends Model
         'id_vehiculo_carreta', //  es la placa 2
         'id_ticket_recepcion_unidades', // el nro de ticket que tiene esta recepcion
         //
-        'tipo_ingreso', // Recepción de Mineral / Despacho de Mineral
+        'tipo_ingreso', // Recepción de Mineral / Despacho de Mineral / Otros Servicios (es cuando llegan clientes para servicios de pesaje de balanza o molino o carguio etc etc etc etc, es diferente en despacho que es cuando llegan carros para llevar mineral de la empresa para venderle a un cliente)
         'es_recepcion_ficticia', // bool - true si es un registro de una recepcion de mineral fantasma para simular lo que esta en el papel aunque no sea esa la realidad, es un ingreso falso
         //
         'es_programacion', // bool - si este ingreso ha sido programado
@@ -49,6 +49,7 @@ class RecepcionUnidad extends Model
         //
         'estado', // En Planta / Fuera de Planta
         //
+        'created_at',
         'log_cambios', // las ediciones realizadas
         'campos_bloqueados', // array de string con el nombre de las columnas que el area de vigilancia no puede editar
     ];

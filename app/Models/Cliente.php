@@ -4,9 +4,9 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-class PlantaDestino extends Model
+class Cliente extends Model
 {
-    protected $table = 'planta_destino';
+    protected $table = 'cliente';
 
     public $timestamps = false;
 
@@ -16,6 +16,7 @@ class PlantaDestino extends Model
         'direccion',
         'telefono',
         'correo',
+        'para_venta_mineral', // bool - para saber si se le vende mineral
         'estado',
     ];
 }
