@@ -30,7 +30,7 @@ class CondicionesComercialesPlantaController
     public function crear_condicion(Request $request): JsonResponse
     {
         $request->validate([
-            'id_planta' => 'required|integer|exists:planta_destino,id',
+            'id_planta' => 'required|integer|exists:cliente,id',
             'elemento_quimico' => 'required|string|in:Oro,Plata',
             'ley_inicio' => 'nullable|numeric|min:0',
             'ley_fin' => 'nullable|numeric|min:0',

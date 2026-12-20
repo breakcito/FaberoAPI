@@ -14,7 +14,7 @@ class ValorizacionCompraDetalle extends Model
 
     protected $fillable = [
         'id_valorizacion_compra',
-        'id_lote_guia',
+        'id_lote_mineral',
         'id_grupo_analisis',
         'id_condicion_comercial',
         'id_valor_elemento_quimico',
@@ -31,12 +31,13 @@ class ValorizacionCompraDetalle extends Model
         'descuento',
         'subtotal_sin_descuento',
         'subtotal',
+        'fecha_documento',
         'log_cambios',
     ];
 
     protected $casts = [
         'id_valorizacion_compra' => 'integer',
-        'id_lote_guia' => 'integer',
+        'id_lote_mineral' => 'integer',
         'id_grupo_analisis' => 'integer',
         'id_condicion_comercial' => 'integer',
         'id_valor_elemento_quimico' => 'integer',
@@ -52,6 +53,7 @@ class ValorizacionCompraDetalle extends Model
         'descuento' => 'float',
         'subtotal_sin_descuento' => 'float',
         'subtotal' => 'float',
+        'fecha_documento' => 'date:Y-m-d',
         'log_cambios' => 'array',
         'elemento_quimico' => ElementoQuimicoValorizacion::class,
     ];
@@ -61,9 +63,9 @@ class ValorizacionCompraDetalle extends Model
         return $this->belongsTo(ValorizacionCompra::class, 'id_valorizacion_compra');
     }
 
-    public function loteGuia(): BelongsTo
+    public function loteMineral(): BelongsTo
     {
-        return $this->belongsTo(LoteGuia::class, 'id_lote_guia');
+        return $this->belongsTo(LoteMineral::class, 'id_lote_mineral');
     }
 
     public function grupoAnalisis(): BelongsTo

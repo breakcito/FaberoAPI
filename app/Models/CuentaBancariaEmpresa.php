@@ -19,6 +19,7 @@ class CuentaBancariaEmpresa extends Model
         'cci',
         'es_para_detraccion',
         'estado',
+        'created_at',
     ];
 
     public function banco(): BelongsTo

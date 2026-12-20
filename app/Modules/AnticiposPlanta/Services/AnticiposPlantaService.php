@@ -2,8 +2,8 @@
 
 namespace App\Modules\AnticiposPlanta\Services;
 
-use App\Models\AnticipoPlanta;
-use App\Models\PlantaDestino;
+use App\Models\AnticipoCliente;
+use App\Models\Cliente;
 use App\Modules\AnticiposPlanta\Data\AnticiposPlantaData;
 use App\Shared\Enums\_Generic\EstadoAnticipoProveedor;
 use App\Shared\Helpers\ArchivoHelper;
@@ -33,9 +33,9 @@ class AnticiposPlantaService
      */
     public static function crear_anticipo(array $data, array $archivos = []): array
     {
-        $planta = PlantaDestino::find($data['id_planta']);
-        if (! $planta) {
-            return ApiResponse::error('La planta destino no existe.');
+        $cliente = Cliente::find($data['id_planta']);
+        if (! $cliente) {
+            return ApiResponse::error('El cliente no existe.');
         }
 
         $evidenciasGuardadas = [];
@@ -45,8 +45,8 @@ class AnticiposPlantaService
 
         DB::beginTransaction();
         try {
-            $anticipo = AnticipoPlanta::create([
-                'id_planta' => $data['id_planta'],
+            $anticipo = AnticipoCliente::create([
+                'id_cliente' => $data['id_planta'],
                 'id_empleado_registro' => $data['id_empleado_registro'],
                 'codigo_comprobante' => $data['codigo_comprobante'] ?? null,
                 'saldo_inicial' => (float) $data['saldo_inicial'],
@@ -74,7 +74,7 @@ class AnticiposPlantaService
      */
     public static function anular_anticipo(int $id, string $motivo, int $idEmpleado): array
     {
-        $anticipo = AnticipoPlanta::find($id);
+        $anticipo = AnticipoCliente::find($id);
         if (! $anticipo) {
             return ApiResponse::error('No se encontró el anticipo de planta.');
         }
@@ -135,7 +135,7 @@ class AnticiposPlantaService
      */
     public static function gestionar_evidencias(int $id, array $archivosNuevos, array $pathsEliminar, int $idEmpleado, ?string $motivo = null): array
     {
-        $anticipo = AnticipoPlanta::find($id);
+        $anticipo = AnticipoCliente::find($id);
         if (! $anticipo) {
             return ApiResponse::error('No se encontró el anticipo de planta.', 404);
         }

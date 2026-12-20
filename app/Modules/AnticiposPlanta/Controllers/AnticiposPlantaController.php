@@ -32,7 +32,7 @@ class AnticiposPlantaController
     public function crear_anticipo(Request $request): JsonResponse
     {
         $request->validate([
-            'id_planta' => 'required|integer|exists:planta_destino,id',
+            'id_planta' => 'required|integer|exists:cliente,id',
             'codigo_comprobante' => 'required|string|max:30',
             'saldo_inicial' => 'required|numeric|min:0.01',
             'evidencias' => 'nullable|array',

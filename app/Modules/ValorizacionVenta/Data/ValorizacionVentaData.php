@@ -4,10 +4,43 @@ namespace App\Modules\ValorizacionVenta\Data;
 
 use App\Models\ValorizacionVenta;
 use App\Models\ValorizacionVentaDetalle;
+use App\Shared\Enums\ContabilidadVenta\EstadoComprobanteVenta;
+use App\Shared\Enums\ValorizacionVenta\EstadoValorizacionVenta;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ValorizacionVentaData
 {
+    public static function tiene_columna_monto_flete(): bool
+    {
+        return Schema::hasColumn('valorizacion_venta_detalle', 'monto_flete');
+    }
+
+    public static function tiene_columna_monto_penalidad(): bool
+    {
+        return Schema::hasColumn('valorizacion_venta_detalle', 'monto_penalidad');
+    }
+
+    /**
+     * Persiste monto_flete / monto_penalidad en valorizacion_venta_detalle
+     * únicamente si las columnas existen en la base de datos.
+     */
+    public static function actualizar_cargos_detalle(int $idDetalle, float $montoFlete, float $montoPenalidad): void
+    {
+        $updates = [];
+        if (self::tiene_columna_monto_flete()) {
+            $updates['monto_flete'] = $montoFlete;
+        }
+        if (self::tiene_columna_monto_penalidad()) {
+            $updates['monto_penalidad'] = $montoPenalidad;
+        }
+
+        if (! empty($updates)) {
+            DB::table('valorizacion_venta_detalle')
+                ->where('id', $idDetalle)
+                ->update($updates);
+        }
+    }
     /**
      * Base query para relaciones de ValorizacionVenta
      */
@@ -31,6 +64,8 @@ class ValorizacionVentaData
     public static function format_valorizacion(ValorizacionVenta $item): array
     {
         $totalSubtotal = $item->detalles->sum('subtotal');
+        $hasMontoFlete = self::tiene_columna_monto_flete();
+        $hasMontoPenalidad = self::tiene_columna_monto_penalidad();
 
         // Correlativo persistido en columnas dedicadas (si existen); fallback al derivado del id.
         $correlativoStr = $item->correlativo;
@@ -71,8 +106,8 @@ class ValorizacionVentaData
                     ? $item->fecha_hora_anulacion->format('Y-m-d H:i:s')
                     : date('Y-m-d H:i:s', (int) $item->fecha_hora_anulacion))
                 : null,
-            'monto_penalidad' => round((float) ($item->monto_penalidad ?? 0), 2),
-            'monto_flete' => round((float) ($item->monto_flete ?? 0), 2),
+            'monto_penalidad' => 0.0,
+            'monto_flete' => 0.0,
             'empleado_registro' => $item->empleadoRegistro ? trim($item->empleadoRegistro->nombre.' '.$item->empleadoRegistro->apellido) : null,
             'empleado_aprobacion' => $item->empleadoAprobacion ? trim($item->empleadoAprobacion->nombre.' '.$item->empleadoAprobacion->apellido) : null,
             'empleado_anulacion' => $item->empleadoAnulacion ? trim($item->empleadoAnulacion->nombre.' '.$item->empleadoAnulacion->apellido) : null,
@@ -81,7 +116,7 @@ class ValorizacionVentaData
             'log_cambios' => self::decode_json_field($item->log_cambios),
             'total_subtotal' => round($totalSubtotal, 2),
             'evidencias' => self::decode_json_field($item->evidencias),
-            'detalles' => $item->detalles->map(function (ValorizacionVentaDetalle $d) {
+            'detalles' => $item->detalles->map(function (ValorizacionVentaDetalle $d) use ($hasMontoFlete, $hasMontoPenalidad) {
                 $dd = $d->despachoDetalle;
 
                 $pesoNeto = $dd ? (float) $dd->peso_tomado : 0.0;
@@ -101,6 +136,7 @@ class ValorizacionVentaData
                 $codigoPreliminar = null;
                 $loteCorrelativo = null;
                 $blendingCorrelativo = null;
+                $codigosCliente = '';
 
                 if ($dd) {
                     $dspRow = DB::table('despacho')
@@ -112,11 +148,13 @@ class ValorizacionVentaData
                     }
                     if ($dd->id_lote_mineral) {
                         $lote = DB::table('lote_mineral')->where('id', $dd->id_lote_mineral)->first();
-                        $loteCorrelativo = $lote ? (string) ($lote->correlativo ?? $lote->numero_correlativo ?? '') : null;
+                        $rawLote = $lote ? trim((string) ($lote->correlativo ?? $lote->numero_correlativo ?? '')) : '';
+                        $loteCorrelativo = $rawLote !== '' ? $rawLote : null;
                     }
                     if ($dd->id_blending) {
                         $b = DB::table('blending')->where('id', $dd->id_blending)->first();
-                        $blendingCorrelativo = $b ? (string) ($b->correlativo ?? '') : null;
+                        $rawBlend = $b ? trim((string) ($b->correlativo ?? '')) : '';
+                        $blendingCorrelativo = $rawBlend !== '' ? $rawBlend : null;
                     }
                     $codigoPreliminar = $dd->codigo_preliminar !== null ? (string) $dd->codigo_preliminar : null;
                     $codigosCliente = DB::table('distribucion_detalle')
@@ -125,9 +163,14 @@ class ValorizacionVentaData
                         ->where('codigo_cliente', '!=', '')
                         ->orderBy('id')
                         ->pluck('codigo_cliente')
+                        ->map(fn ($v) => trim((string) $v))
+                        ->filter()
                         ->unique()
                         ->implode('.');
                 }
+
+                $codigoInterno = $loteCorrelativo ?: ($blendingCorrelativo ?: null);
+                $codigoCliente = $codigosCliente !== '' ? $codigosCliente : null;
 
                 $leyFinal = 0.0;
                 if ($dd) {
@@ -135,6 +178,9 @@ class ValorizacionVentaData
                         ? $dd->ley_oro_final
                         : $dd->ley_plata_final);
                 }
+
+                $montoFlete = $hasMontoFlete ? (float) ($d->getAttribute('monto_flete') ?? 0) : 0.0;
+                $montoPenalidad = $hasMontoPenalidad ? (float) ($d->getAttribute('monto_penalidad') ?? 0) : 0.0;
 
                 return [
                     'id' => $d->id,
@@ -148,9 +194,10 @@ class ValorizacionVentaData
                     'despacho_correlativo' => $despachoCorrelativo,
                     'lote_correlativo' => $loteCorrelativo,
                     'blending_correlativo' => $blendingCorrelativo,
+                    'codigo_interno' => $codigoInterno,
                     'codigo_preliminar' => $codigoPreliminar,
-                    'codigo_cliente' => !empty($codigosCliente) ? $codigosCliente : $codigoPreliminar,
-                    'codigos_cliente' => !empty($codigosCliente) ? $codigosCliente : null,
+                    'codigo_cliente' => $codigoCliente,
+                    'codigos_cliente' => $codigoCliente,
                     'tmh' => $pesoNeto,
                     'ley_humedad' => $leyHumedad,
                     'tms' => $tms,
@@ -160,6 +207,8 @@ class ValorizacionVentaData
                     'recuperacion' => (float) $d->recuperacion,
                     'maquila' => (float) $d->maquila,
                     'consumo' => (float) $d->consumo,
+                    'monto_flete' => $montoFlete,
+                    'monto_penalidad' => $montoPenalidad,
                     'factor' => (float) $d->factor,
                     'precio_por_tonelada' => (float) $d->precio_por_tonelada,
                     'subtotal' => (float) $d->subtotal,
@@ -229,7 +278,7 @@ class ValorizacionVentaData
     {
         $row = DB::table('despacho_detalle as dd')
             ->join('despacho as dsp', 'dsp.id', '=', 'dd.id_despacho')
-            ->join('planta_destino as pd', 'pd.id', '=', 'dsp.id_planta_destino')
+            ->join('cliente as pd', 'pd.id', '=', 'dsp.id_cliente')
             ->leftJoin('lote_mineral as lm', 'lm.id', '=', 'dd.id_lote_mineral')
             ->leftJoin('blending as b', 'b.id', '=', 'dd.id_blending')
             ->where('dd.id', $idDespachoDetalle)
@@ -254,7 +303,7 @@ class ValorizacionVentaData
                 DB::raw('(SELECT AVG(ddt.ley_humedad_cliente) FROM distribucion_detalle ddt WHERE ddt.id_despacho_detalle = dd.id AND ddt.ley_humedad_cliente IS NOT NULL) as ley_humedad_cliente'),
                 DB::raw('(SELECT COALESCE(SUM(ddt.peso_neto_cliente), 0) FROM distribucion_detalle ddt WHERE ddt.id_despacho_detalle = dd.id) as peso_neto_cliente_total'),
                 DB::raw('(SELECT COUNT(*) FROM distribucion_detalle ddt WHERE ddt.id_despacho_detalle = dd.id) as total_distribuciones'),
-                DB::raw('(SELECT COUNT(*) FROM distribucion_detalle ddt INNER JOIN distribucion di ON di.id = ddt.id_distribucion WHERE ddt.id_despacho_detalle = dd.id AND di.fecha_llegada_cliente IS NOT NULL AND ddt.peso_neto_cliente > 0) as total_distribuciones_validas'),
+                DB::raw('(SELECT COUNT(*) FROM distribucion_detalle ddt INNER JOIN recepcion_unidad ru ON ru.id = ddt.id_recepcion_unidad WHERE ddt.id_despacho_detalle = dd.id AND ru.fecha_llegada_cliente IS NOT NULL AND ddt.peso_neto_cliente > 0) as total_distribuciones_validas'),
             ])
             ->first();
 
@@ -263,10 +312,16 @@ class ValorizacionVentaData
         }
 
         $row->despacho_correlativo = $row->despacho_correlativo !== null ? (string) $row->despacho_correlativo : null;
-        $row->lote_correlativo = $row->lote_correlativo !== null ? (string) $row->lote_correlativo : null;
-        $row->blending_correlativo = $row->blending_correlativo !== null ? (string) $row->blending_correlativo : null;
-        $row->codigo_cliente = $row->codigos_cliente !== null ? (string) $row->codigos_cliente : null;
-        $row->codigos_cliente = $row->codigos_cliente !== null ? (string) $row->codigos_cliente : null;
+        $loteCorrelativo = $row->lote_correlativo !== null ? trim((string) $row->lote_correlativo) : null;
+        $blendingCorrelativo = $row->blending_correlativo !== null ? trim((string) $row->blending_correlativo) : null;
+        $row->lote_correlativo = ($loteCorrelativo !== null && $loteCorrelativo !== '') ? $loteCorrelativo : null;
+        $row->blending_correlativo = ($blendingCorrelativo !== null && $blendingCorrelativo !== '') ? $blendingCorrelativo : null;
+        $row->codigo_interno = $row->lote_correlativo ?: $row->blending_correlativo;
+        $codigosCliente = ($row->codigos_cliente !== null && trim((string) $row->codigos_cliente) !== '')
+            ? trim((string) $row->codigos_cliente)
+            : null;
+        $row->codigo_cliente = $codigosCliente;
+        $row->codigos_cliente = $codigosCliente;
         $row->peso_neto_cliente = (float) $row->peso_tomado;
 
         return (array) $row;
@@ -294,5 +349,86 @@ class ValorizacionVentaData
     public static function delete_model(ValorizacionVenta $valorizacion): ?bool
     {
         return $valorizacion->delete();
+    }
+
+    /**
+     * Obtener códigos de comprobantes de venta activos vinculados a una lista de detalles.
+     *
+     * @param  array<int,int>  $detallesIds
+     * @return array<int,string>
+     */
+    public static function get_comprobantes_activos_por_detalles(array $detallesIds): array
+    {
+        if (empty($detallesIds)) {
+            return [];
+        }
+
+        return DB::table('detalle_comprobante_venta as dcv')
+            ->join('comprobante_venta as cv', 'cv.id', '=', 'dcv.id_comprobante_venta')
+            ->whereIn('dcv.id_valorizacion_venta_detalle', $detallesIds)
+            ->where('cv.estado', '!=', EstadoComprobanteVenta::Anulado->value)
+            ->select('cv.codigo_comprobante')
+            ->pluck('codigo_comprobante')
+            ->filter()
+            ->unique()
+            ->values()
+            ->toArray();
+    }
+
+    /**
+     * Verificar si existen registros históricos en detalle_comprobante_venta.
+     *
+     * @param  array<int,int>  $detallesIds
+     */
+    public static function tiene_comprobantes_historicos(array $detallesIds): bool
+    {
+        if (empty($detallesIds)) {
+            return false;
+        }
+
+        return DB::table('detalle_comprobante_venta')
+            ->whereIn('id_valorizacion_venta_detalle', $detallesIds)
+            ->exists();
+    }
+
+    /**
+     * Actualizar flag esta_valorizado_oro / esta_valorizado_plata en despacho_detalle.
+     *
+     * @param  array<int,int>  $idsDetalles
+     */
+    public static function actualizar_flag_valorizado_despacho_detalle(string $columna, array $idsDetalles, int $valor): void
+    {
+        if (empty($idsDetalles) || ! in_array($columna, ['esta_valorizado_oro', 'esta_valorizado_plata'], true)) {
+            return;
+        }
+
+        DB::table('despacho_detalle')
+            ->whereIn('id', $idsDetalles)
+            ->update([$columna => $valor]);
+    }
+
+    /**
+     * Verificar si existe otra valorización no anulada para el par (id_despacho_detalle, elemento).
+     */
+    public static function existe_otra_valorizacion_activa_para_detalle(
+        int $idDespachoDetalle,
+        string $elemento,
+        int $idValorizacionActual
+    ): bool {
+        return DB::table('valorizacion_venta_detalle as vvd')
+            ->join('valorizacion_venta as vv', 'vv.id', '=', 'vvd.id_valorizacion_venta')
+            ->where('vvd.id_despacho_detalle', $idDespachoDetalle)
+            ->where('vv.estado', '!=', EstadoValorizacionVenta::Anulado->value)
+            ->where('vv.id', '!=', $idValorizacionActual)
+            ->where('vvd.elemento_quimico', $elemento)
+            ->exists();
+    }
+
+    /**
+     * Obtener detalles Eloquent de una valorización por ID.
+     */
+    public static function get_detalles_models_by_valorizacion(int $idValorizacion)
+    {
+        return ValorizacionVentaDetalle::where('id_valorizacion_venta', $idValorizacion)->get();
     }
 }

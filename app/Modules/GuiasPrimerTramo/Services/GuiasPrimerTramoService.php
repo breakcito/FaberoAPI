@@ -2,12 +2,10 @@
 
 namespace App\Modules\GuiasPrimerTramo\Services;
 
-use App\Data\LotesMineralDisponiblesData;
 use App\Modules\GuiasPrimerTramo\Data\GuiasPrimerTramoData;
-use App\Shared\Enums\_Generic\EstadoBase;
+use App\Services\CorreoService;
 use App\Shared\Enums\_Generic\EstadoGuiaPrimerTramo;
 use App\Shared\Helpers\ArchivoHelper;
-use App\Shared\Helpers\CamposBloqueadosHelper;
 use App\Shared\Responses\_Generic\RES_CambiosLog;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\Request;
@@ -26,7 +24,7 @@ class GuiasPrimerTramoService
 
         $data = GuiasPrimerTramoData::get_guias($filters);
 
-        return ApiResponse::success($data, 'Guías de primer tramo obtenidas correctamente.');
+        return ApiResponse::success($data, 'Guías obtenidas correctamente.');
     }
 
     /**
@@ -46,16 +44,14 @@ class GuiasPrimerTramoService
     {
         $guia = GuiasPrimerTramoData::get_guia_by_id($id);
         if (! $guia) {
-            return ApiResponse::error('No se encontró la guía de primer tramo.');
+            return ApiResponse::error('No se encontró la guía.', ['codigo' => 'NO_ENCONTRADA']);
         }
 
-        return ApiResponse::success($guia, 'Guía de primer tramo obtenida correctamente.');
+        return ApiResponse::success($guia, 'Guía obtenida correctamente.');
     }
 
     /**
      * Unidades con items de mineral pendientes de guía.
-     *
-     * @return array<int, array{id: int, placa: ?string, fecha_hora_ingreso: ?string}>
      */
     public static function get_unidades_disponibles(?int $idSucursal = null): array
     {
@@ -66,8 +62,6 @@ class GuiasPrimerTramoService
 
     /**
      * Proveedores de la carga de una unidad.
-     *
-     * @return array<int, array{id_proveedor: int, razon_social: string, ruc: ?string}>
      */
     public static function get_proveedores_unidad(int $idUnidad): array
     {
@@ -78,23 +72,14 @@ class GuiasPrimerTramoService
 
     /**
      * Construye el JSON `documentos` a partir de los archivos subidos y los previos.
-     *
-     * @param  array{guia_remitente: ?\Illuminate\Http\UploadedFile, guia_transportista: ?\Illuminate\Http\UploadedFile}  $archivos
-     * @param  array  $previos  documentos previos {guia_remitente, guia_transportista}
-     * @return array JSON listo para almacenar.
      */
     private static function build_documentos(array $archivos, array $previos, bool $sin_guia_transportista): array
     {
         $doc = [
             'guia_remitente' => $previos['guia_remitente'] ?? null,
             'nota_no_conformidad' => $previos['nota_no_conformidad'] ?? null,
+            'guia_transportista' => $sin_guia_transportista ? null : ($previos['guia_transportista'] ?? null),
         ];
-
-        if ($sin_guia_transportista) {
-            $doc['guia_transportista'] = null;
-        } else {
-            $doc['guia_transportista'] = $previos['guia_transportista'] ?? null;
-        }
 
         if (isset($archivos['guia_remitente']) && $archivos['guia_remitente'] !== null) {
             $saved = ArchivoHelper::guardarArchivos('guias-primer-tramo', [$archivos['guia_remitente']]);
@@ -115,23 +100,8 @@ class GuiasPrimerTramoService
     }
 
     /**
-     * Valida duplicados de una guia de primer tramo contra el resto de guias
-     * activas. Devuelve tres flags independientes para que el frontend pueda
-     * mostrar advertencias separadas por campo:
+     * Valida duplicados de una guía contra el resto de guías activas en `guia`.
      *
-     *   - `existe_combinacion`:    la combinacion exacta
-     *                              (guia_remitente + transportista/sin_transportista)
-     *                              ya esta usada por OTRA guia activa.
-     *   - `existe_remitente`:      existe OTRA guia activa con el mismo
-     *                              `guia_remitente` (cualquier transportista).
-     *   - `existe_transportista`:  existe OTRA guia activa con el mismo
-     *                              `guia_transportista` (cualquier remitente).
-     *                              No aplica si `sinGuiaTransportista=true`.
-     *
-     * Solo se comparan los inputs (texto); los archivos NO se validan para
-     * evitar falsos positivos por metadata.
-     *
-     * @param  int|null  $idExcluir  ID de la guia a excluir del chequeo (en updates).
      * @return array{
      *     existe: bool,
      *     existe_combinacion: bool,
@@ -141,7 +111,7 @@ class GuiasPrimerTramoService
      *     id_guia_remitente: ?int,
      *     id_guia_transportista: ?int,
      *     messages: array<string, string>
-     * }|null  Null si guia_remitente viene vacio (no hay nada que validar).
+     * }|null
      */
     public static function validar_duplicado_guia_activa(
         string $guiaRemitente,
@@ -154,51 +124,24 @@ class GuiasPrimerTramoService
             return null;
         }
 
-        $baseActivo = function ($q) {
-            $q->where('estado', EstadoBase::Activo->value);
-        };
+        $combinacionHit = GuiasPrimerTramoData::buscar_duplicado_combinacion(
+            $guiaRemitenteTrim,
+            $guiaTransportista,
+            $sinGuiaTransportista,
+            $idExcluir,
+        );
 
-        $aplicarExcluir = function ($q) use ($idExcluir) {
-            if ($idExcluir !== null) {
-                $q->where('id', '<>', $idExcluir);
-            }
-        };
+        $remitenteHit = GuiasPrimerTramoData::buscar_duplicado_remitente(
+            $guiaRemitenteTrim,
+            $idExcluir,
+        );
 
-        // --- 1) Combinacion exacta ---
-        $queryCombinacion = DB::table('guia_primer_tramo')
-            ->where($baseActivo)
-            ->where('guia_remitente', $guiaRemitenteTrim);
-        if ($sinGuiaTransportista) {
-            $queryCombinacion->where(function ($q) {
-                $q->whereNull('guia_transportista')
-                    ->orWhere('guia_transportista', '');
-            });
-        } elseif ($guiaTransportista === null || trim($guiaTransportista) === '') {
-            $queryCombinacion->where(function ($q) {
-                $q->whereNull('guia_transportista')
-                    ->orWhere('guia_transportista', '');
-            });
-        } else {
-            $queryCombinacion->where('guia_transportista', $guiaTransportista);
-        }
-        $aplicarExcluir($queryCombinacion);
-        $combinacionHit = $queryCombinacion->first();
-
-        // --- 2) Solo por guia_remitente (otra guia activa con mismo remitente) ---
-        $queryRemitente = DB::table('guia_primer_tramo')
-            ->where($baseActivo)
-            ->where('guia_remitente', $guiaRemitenteTrim);
-        $aplicarExcluir($queryRemitente);
-        $remitenteHit = $queryRemitente->first();
-
-        // --- 3) Solo por guia_transportista (otra guia activa con mismo transportista) ---
         $transportistaHit = null;
         if (! $sinGuiaTransportista && $guiaTransportista !== null && trim($guiaTransportista) !== '') {
-            $queryTransportista = DB::table('guia_primer_tramo')
-                ->where($baseActivo)
-                ->where('guia_transportista', trim($guiaTransportista));
-            $aplicarExcluir($queryTransportista);
-            $transportistaHit = $queryTransportista->first();
+            $transportistaHit = GuiasPrimerTramoData::buscar_duplicado_transportista(
+                $guiaTransportista,
+                $idExcluir,
+            );
         }
 
         $messages = [];
@@ -231,17 +174,10 @@ class GuiasPrimerTramoService
     }
 
     /**
-     * Endpoint publico de validacion de duplicados. Reutiliza
-     * {@see self::validar_duplicado_guia_activa()} para chequeo previo al submit.
-     *
-     * @param  array  $params  {id_sucursal: int, guia_remitente: string, guia_transportista?: ?string, sin_guia_transportista: bool, id_excluir?: ?int}
+     * Endpoint público de validación de duplicados.
      */
     public static function validar_duplicado(array $params): array
     {
-        if (empty($params['id_sucursal'])) {
-            return ApiResponse::error('Debe especificar la sucursal.');
-        }
-
         $guiaRemitente = trim((string) ($params['guia_remitente'] ?? ''));
         $sinGuiaTransportista = ! empty($params['sin_guia_transportista']);
         $guiaTransportista = $sinGuiaTransportista
@@ -260,7 +196,6 @@ class GuiasPrimerTramoService
             $idExcluir,
         );
 
-        // guia_remitente vacio -> no hay nada que validar, devolver OK sin duplicado.
         $data = $resultado ?? [
             'existe' => false,
             'existe_combinacion' => false,
@@ -272,333 +207,193 @@ class GuiasPrimerTramoService
             'messages' => [],
         ];
 
-        // Si hay cualquier conflicto, incluimos la primera guia existente para
-        // que el frontend pueda enlazarla o mostrar contexto si lo necesita.
         $firstExistingId = $data['id_guia_combinacion']
             ?? $data['id_guia_remitente']
             ?? $data['id_guia_transportista']
             ?? null;
         if ($firstExistingId !== null) {
-            $guiaExistente = GuiasPrimerTramoData::get_guia_by_id($firstExistingId);
-            $data['guia'] = $guiaExistente;
+            $data['guia'] = GuiasPrimerTramoData::get_guia_by_id($firstExistingId);
         }
 
-        return ApiResponse::success($data, $data['existe'] ? 'Se detectaron conflictos con guías existentes.' : 'No se encontraron duplicados.');
-    }
-
-    /**
-     * Crear una nueva guía de primer tramo con sus items.
-     *
-     * @param  array  $data  Cabecera validada.
-     * @param  array  $items  Cada item: {id_lote_mineral?: int, id_particion_lote_mineral?: int} (excluyentes).
-     * @param  array{guia_remitente: ?\Illuminate\Http\UploadedFile, guia_transportista: ?\Illuminate\Http\UploadedFile}  $archivos
-     */
-    /**
-     * Completar la guía de la unidad con la guía de su carga.
-     *
-     * La guía de primer tramo del lote es el documento que el proveedor emite
-     * para el mineral: es la fuente más exacta de la guía de remisión. Cuando
-     * la unidad ingresó a planta sin guía (el operador la dejó vacía al
-     * confirmar la llegada) y después se registra la guía de su carga, la de
-     * la unidad se completa. Si la unidad NO tiene entrada para ese proveedor,
-     * la entrada se CREA con los datos (textos y archivos) de la guía de
-     * primer tramo.
-     *
-     * Reglas conservadoras:
-     * - Solo completa campos VACÍOS: nunca pisa una guía ya registrada.
-     * - El proveedor tiene que ser de la CARGA de la unidad (o la guía que se
-     *   está guardando tiene que ser de esa unidad y ese proveedor). NO se
-     *   exige que esté en `proveedor_recepcion`: esa tabla la captura el
-     *   operador al ingresar la unidad y puede quedar vacía aunque la unidad
-     *   sí traiga mineral.
-     * - Con MÁS de una guía activa del mismo proveedor en la unidad no se sabe
-     *   a cuál corresponde la entrada: no se sincroniza y lo resuelve el
-     *   operador.
-     * - Solo si el campo no está bloqueado por la programación.
-     * - Solo si la llegada ya está registrada: una programación pendiente
-     *   conserva sus guías tal como las capturó la agenda.
-     *
-     * @param  array  $documentos  Documentos de la guía de primer tramo
-     *                             {guia_remitente, guia_transportista}.
-     */
-    private static function sincronizar_guia_unidad(
-        int $idRecepcionUnidad,
-        int $idProveedor,
-        ?string $guiaRemitente,
-        ?string $guiaTransportista,
-        ?int $idEmpleado,
-        ?int $idGuia = null,
-        array $documentos = []
-    ): void {
-        if ($idRecepcionUnidad <= 0 || $idProveedor <= 0) {
-            return;
-        }
-
-        $recepcion = DB::table('recepcion_unidad')->where('id', $idRecepcionUnidad)->first();
-        if (! $recepcion || empty($recepcion->id_empleado_recepcion)) {
-            return;
-        }
-
-        // El proveedor tiene que ser de la carga de la unidad. La carga se
-        // resuelve por mineral (lotes + particiones con su UNIDAD RESUELTA):
-        // el puente `proveedor_recepcion` lo captura el operador al ingresar
-        // la unidad y puede quedar vacía aunque la unidad sí traiga mineral.
-        $esProveedorDeLaCarga = false;
-        foreach (LotesMineralDisponiblesData::get_proveedores_carga_unidad($idRecepcionUnidad) as $proveedor) {
-            if ((int) $proveedor['id_proveedor'] === $idProveedor) {
-                $esProveedorDeLaCarga = true;
-                break;
-            }
-        }
-
-        if (! $esProveedorDeLaCarga && ! self::guia_pertenece_a_la_unidad($idGuia, $idRecepcionUnidad, $idProveedor)) {
-            return;
-        }
-
-        $bloqueados = CamposBloqueadosHelper::normalizar($recepcion->campos_bloqueados ?? null);
-
-        // Se conserva el array tal como está guardado (con sus claves) para no
-        // perder datos de las entradas de otros proveedores.
-        $guias = is_string($recepcion->guias ?? null)
-            ? (json_decode((string) $recepcion->guias, true) ?: [])
-            : (array) ($recepcion->guias ?? []);
-
-        $indiceProveedor = null;
-        foreach ($guias as $indice => $guia) {
-            if (! is_array($guia)) {
-                continue;
-            }
-            if ((int) ($guia['id_proveedor'] ?? 0) === $idProveedor) {
-                $indiceProveedor = $indice;
-                break;
-            }
-        }
-
-        // Si la entrada ya existe y hay OTRA guía activa del mismo proveedor en
-        // la unidad, no se sabe a cuál corresponde la entrada: no se sincroniza.
-        if ($indiceProveedor !== null && self::tiene_otras_guias_del_proveedor($idRecepcionUnidad, $idProveedor, $idGuia)) {
-            return;
-        }
-
-        $remitente = $guiaRemitente !== null ? trim($guiaRemitente) : '';
-        $transportista = $guiaTransportista !== null ? trim($guiaTransportista) : '';
-        $archivoRemitente = self::archivo_de_documento($documentos, 'guia_remitente');
-        $archivoTransportista = self::archivo_de_documento($documentos, 'guia_transportista');
-
-        $cambios = [];
-
-        if ($indiceProveedor === null) {
-            // --- La unidad NO tiene entrada para este proveedor: se CREA ---
-            if (in_array('guia_remitente', $bloqueados, true)) {
-                $remitente = '';
-                $archivoRemitente = null;
-            }
-            if (in_array('guia_transportista', $bloqueados, true)) {
-                $transportista = '';
-                $archivoTransportista = null;
-            }
-
-            if ($remitente === '' && $transportista === '' && $archivoRemitente === null && $archivoTransportista === null) {
-                return;
-            }
-
-            $guias[] = [
-                'id_proveedor' => $idProveedor,
-                'guia_remitente' => $remitente,
-                'guia_transportista' => $transportista,
-                'guia_remitente_archivo' => $archivoRemitente,
-                'guia_transportista_archivo' => $archivoTransportista,
-            ];
-
-            if ($remitente !== '') {
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Guía de remisión de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => $remitente,
-                ];
-            }
-            if ($transportista !== '') {
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Guía de transporte de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => $transportista,
-                ];
-            }
-            if ($archivoRemitente !== null) {
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Archivo de la guía de remisión de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => self::nombre_archivo($archivoRemitente),
-                ];
-            }
-            if ($archivoTransportista !== null) {
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Archivo de la guía de transporte de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => self::nombre_archivo($archivoTransportista),
-                ];
-            }
-        } else {
-            // --- La entrada existe: solo se completan los campos VACÍOS ---
-            $guiaActual = $guias[$indiceProveedor];
-
-            $remitenteActual = trim((string) ($guiaActual['guia_remitente'] ?? ''));
-            if (
-                $remitenteActual === ''
-                && $remitente !== ''
-                && ! in_array('guia_remitente', $bloqueados, true)
-            ) {
-                $guias[$indiceProveedor]['guia_remitente'] = $remitente;
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Guía de remisión de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => $remitente,
-                ];
-            }
-
-            $transportistaActual = trim((string) ($guiaActual['guia_transportista'] ?? ''));
-            if (
-                $transportistaActual === ''
-                && $transportista !== ''
-                && ! in_array('guia_transportista', $bloqueados, true)
-            ) {
-                $guias[$indiceProveedor]['guia_transportista'] = $transportista;
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Guía de transporte de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => $transportista,
-                ];
-            }
-
-            if (
-                empty($guiaActual['guia_remitente_archivo'])
-                && $archivoRemitente !== null
-                && ! in_array('guia_remitente', $bloqueados, true)
-            ) {
-                $guias[$indiceProveedor]['guia_remitente_archivo'] = $archivoRemitente;
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Archivo de la guía de remisión de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => self::nombre_archivo($archivoRemitente),
-                ];
-            }
-
-            if (
-                empty($guiaActual['guia_transportista_archivo'])
-                && $archivoTransportista !== null
-                && ! in_array('guia_transportista', $bloqueados, true)
-            ) {
-                $guias[$indiceProveedor]['guia_transportista_archivo'] = $archivoTransportista;
-                $cambios[] = [
-                    'campo_bd' => 'guias',
-                    'campo' => 'Archivo de la guía de transporte de la unidad',
-                    'valor_anterior' => null,
-                    'valor_nuevo' => self::nombre_archivo($archivoTransportista),
-                ];
-            }
-        }
-
-        if (empty($cambios)) {
-            return;
-        }
-
-        $log = is_string($recepcion->log_cambios ?? null)
-            ? (json_decode((string) $recepcion->log_cambios, true) ?: [])
-            : (array) ($recepcion->log_cambios ?? []);
-
-        $log[] = RES_CambiosLog::crear(
-            $idEmpleado ?? 0,
-            'Guías de la unidad sincronizadas desde la guía de primer tramo de la carga',
-            $cambios
+        return ApiResponse::success(
+            $data,
+            $data['existe'] ? 'Se detectaron conflictos con guías existentes.' : 'No se encontraron duplicados.'
         );
-
-        DB::table('recepcion_unidad')
-            ->where('id', $idRecepcionUnidad)
-            ->update([
-                'guias' => json_encode(array_values($guias)),
-                'log_cambios' => json_encode($log),
-            ]);
     }
 
     /**
-     * ¿La guía de primer tramo pertenece a esa unidad y a ese proveedor?
+     * Normaliza un entero nullable.
      */
-    private static function guia_pertenece_a_la_unidad(?int $idGuia, int $idRecepcionUnidad, int $idProveedor): bool
+    private static function to_nullable_int(mixed $value): ?int
     {
-        if ($idGuia === null || $idGuia <= 0) {
-            return false;
+        if ($value === null || $value === '' || ! is_numeric($value)) {
+            return null;
         }
 
-        return DB::table('guia_primer_tramo')
-            ->where('id', $idGuia)
-            ->where('id_recepcion_unidad', $idRecepcionUnidad)
-            ->where('id_proveedor', $idProveedor)
-            ->where('estado', EstadoBase::Activo->value)
-            ->exists();
+        return (int) $value;
     }
 
     /**
-     * ¿Hay otra guía activa (distinta a la que se está sincronizando) del
-     * mismo proveedor dentro de la unidad?
+     * Extrae el id_empleado autenticado desde el Request.
      */
-    private static function tiene_otras_guias_del_proveedor(int $idRecepcionUnidad, int $idProveedor, ?int $idGuia): bool
+    private static function get_auth_empleado_id(?Request $request): ?int
     {
-        $guias = GuiasPrimerTramoData::get_guias_activas_unidad_proveedor($idRecepcionUnidad, $idProveedor, $idGuia);
+        if (! $request) {
+            return null;
+        }
 
-        return ! empty($guias);
+        $authUser = $request->attributes->get('auth_user');
+        if ($authUser && ! empty($authUser->id_empleado)) {
+            return (int) $authUser->id_empleado;
+        }
+
+        return null;
     }
 
     /**
-     * Archivo de la guía de primer tramo en la forma `IArchivo`
-     * ({url, path_relativo, nombre_original, extension}).
+     * Arma los campos de cabecera válidos de la tabla `guia` aplicando defaults seguros.
      *
-     * @param  array  $documentos  Documentos de la guía de primer tramo.
+     * @return array<string, mixed>
      */
-    private static function archivo_de_documento(array $documentos, string $clave): ?array
+    private static function build_guia_payload(array $data, array $documentos, bool $sinGuiaTransportista): array
     {
-        $archivo = $documentos[$clave] ?? null;
-        if (! is_array($archivo)) {
-            return null;
-        }
+        $momento = ! empty($data['momento']) ? (string) $data['momento'] : 'Entrada';
+        $emisor = ! empty($data['emisor']) ? (string) $data['emisor'] : 'Proveedor';
 
-        $url = isset($archivo['url']) ? (string) $archivo['url'] : '';
-        if ($url === '') {
-            return null;
-        }
+        $idProveedorEmisor = self::to_nullable_int($data['id_proveedor_emisor'] ?? $data['id_proveedor'] ?? null);
+        $idEmpresaEmisora = self::to_nullable_int($data['id_empresa_emisora'] ?? null);
+        $idClienteEmisor = self::to_nullable_int($data['id_cliente_emisor'] ?? null);
 
         return [
-            'url' => $url,
-            'path_relativo' => isset($archivo['path_relativo']) ? (string) $archivo['path_relativo'] : '',
-            'nombre_original' => isset($archivo['nombre_original']) ? (string) $archivo['nombre_original'] : null,
-            'extension' => isset($archivo['extension']) ? (string) $archivo['extension'] : null,
+            'id_recepcion_unidad' => self::to_nullable_int($data['id_recepcion_unidad'] ?? null),
+            'id_punto_origen' => self::to_nullable_int($data['id_punto_origen'] ?? null),
+            'id_punto_destino' => self::to_nullable_int($data['id_punto_destino'] ?? null),
+            'momento' => $momento,
+            'emisor' => $emisor,
+            'id_empresa_emisora' => $idEmpresaEmisora,
+            'id_cliente_emisor' => $idClienteEmisor,
+            'id_proveedor_emisor' => $idProveedorEmisor,
+            'id_concesion' => self::to_nullable_int($data['id_concesion'] ?? null),
+            'con_no_conformidad' => filter_var($data['con_no_conformidad'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            'peso_guia_remision' => isset($data['peso_guia_remision']) && $data['peso_guia_remision'] !== null && $data['peso_guia_remision'] !== ''
+                ? round((float) $data['peso_guia_remision'], 6)
+                : 0.0,
+            'peso_vehicular_total' => isset($data['peso_vehicular_total']) && $data['peso_vehicular_total'] !== null && $data['peso_vehicular_total'] !== ''
+                ? round((float) $data['peso_vehicular_total'], 6)
+                : 0.0,
+            'motivo_traslado' => $data['motivo_traslado'] ?? null,
+            'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
+            'fecha_emision' => $data['fecha_emision'] ?? null,
+            'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
+            'guia_remitente' => $data['guia_remitente'] ?? null,
+            'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
+            'sin_guia_transportista' => $sinGuiaTransportista,
+            'documentos' => json_encode($documentos),
         ];
     }
 
     /**
-     * Nombre legible de un archivo `IArchivo` (para el log de cambios).
+     * Valida que los items pertenezcan al proveedor emisor declarado.
      *
-     * @param  array{url: string, path_relativo: string, nombre_original: ?string, extension: ?string}  $archivo
+     * @param  array<int, array<string, mixed>>  $items
+     * @return array{codigo: string, mensaje: string, idx: int}|null
      */
-    private static function nombre_archivo(array $archivo): string
+    public static function validar_proveedor_items(array $items, int $idProveedorDeclarado): ?array
     {
-        if (! empty($archivo['nombre_original'])) {
-            return (string) $archivo['nombre_original'];
+        foreach ($items as $idx => $item) {
+            $idLote = self::to_nullable_int($item['id_lote_mineral'] ?? null);
+            $idPart = self::to_nullable_int($item['id_particion_lote_mineral'] ?? null);
+
+            if ($idLote !== null) {
+                $row = GuiasPrimerTramoData::get_lote_mineral_raw($idLote);
+                if (! $row) {
+                    continue;
+                }
+                $proveedorItem = $row->id_proveedor_minero !== null ? (int) $row->id_proveedor_minero : null;
+                $correlativo = $row->correlativo ?: "Lote #{$idLote}";
+
+                if ($proveedorItem !== $idProveedorDeclarado) {
+                    $proveedorLabel = $proveedorItem !== null
+                        ? (GuiasPrimerTramoData::get_proveedor_razon_social($proveedorItem) ?? "ID #{$proveedorItem}")
+                        : 'sin proveedor asignado';
+
+                    return [
+                        'codigo' => 'PROVEEDOR_ITEM_INCONSISTENTE',
+                        'mensaje' => "Item {$idx} ({$correlativo}) pertenece al proveedor '{$proveedorLabel}', no se puede asociar a una guía del proveedor seleccionado.",
+                        'idx' => $idx,
+                    ];
+                }
+            }
+
+            if ($idPart !== null) {
+                $row = GuiasPrimerTramoData::get_particion_con_proveedor($idPart);
+                if (! $row) {
+                    continue;
+                }
+                $proveedorItem = $row->id_proveedor_minero !== null ? (int) $row->id_proveedor_minero : null;
+                $correlativo = $row->correlativo ?: "Partición #{$idPart}";
+
+                if ($proveedorItem !== $idProveedorDeclarado) {
+                    $proveedorLabel = $proveedorItem !== null
+                        ? (GuiasPrimerTramoData::get_proveedor_razon_social($proveedorItem) ?? "ID #{$proveedorItem}")
+                        : 'sin proveedor asignado';
+
+                    return [
+                        'codigo' => 'PROVEEDOR_ITEM_INCONSISTENTE',
+                        'mensaje' => "Item {$idx} ({$correlativo}) pertenece al proveedor '{$proveedorLabel}', no se puede asociar a una guía del proveedor seleccionado.",
+                        'idx' => $idx,
+                    ];
+                }
+            }
         }
 
-        if (! empty($archivo['path_relativo'])) {
-            return (string) $archivo['path_relativo'];
-        }
-
-        return (string) $archivo['url'];
+        return null;
     }
 
+    /**
+     * Valida existencia de lotes/particiones de un payload de items.
+     */
+    public static function validar_existencia_items(array $items, ?int $idGuiaExistente = null): ?string
+    {
+        foreach ($items as $idx => $lote) {
+            if (! is_array($lote)) {
+                return "Item en posición {$idx} con formato inválido.";
+            }
+
+            $idLote = self::to_nullable_int($lote['id_lote_mineral'] ?? null);
+            $idPart = self::to_nullable_int($lote['id_particion_lote_mineral'] ?? null);
+
+            if ($idLote !== null && $idPart !== null) {
+                return "Item {$idx}: solo uno de id_lote_mineral o id_particion_lote_mineral, no ambos.";
+            }
+
+            if ($idLote === null && $idPart === null) {
+                return "Item {$idx}: debe indicar id_lote_mineral o id_particion_lote_mineral.";
+            }
+
+            if ($idLote !== null) {
+                $yaAsociado = $idGuiaExistente !== null
+                    && GuiasPrimerTramoData::existe_lote_en_guia($idGuiaExistente, $idLote, null);
+                if (! $yaAsociado && ! GuiasPrimerTramoData::lote_mineral_activo_exists($idLote)) {
+                    return "Item {$idx}: id_lote_mineral no existe o fue eliminado.";
+                }
+            }
+
+            if ($idPart !== null) {
+                $yaAsociado = $idGuiaExistente !== null
+                    && GuiasPrimerTramoData::existe_lote_en_guia($idGuiaExistente, null, $idPart);
+                if (! $yaAsociado && ! GuiasPrimerTramoData::particion_activa_exists($idPart)) {
+                    return "Item {$idx}: id_particion_lote_mineral no existe o fue eliminada.";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Crear una nueva guía con sus items en `guia` y `lote_guia`.
+     */
     public static function crear_guia(array $data, array $items, array $archivos, ?Request $request = null): array
     {
         if (empty($items)) {
@@ -631,108 +426,52 @@ class GuiasPrimerTramoService
         }
 
         try {
-            DB::beginTransaction();
+            $guiaId = DB::transaction(function () use ($data, $items, $archivos, $request, $sinGuiaTransportista) {
+                $idEmpleadoRegistro = self::get_auth_empleado_id($request);
+                $documentos = self::build_documentos($archivos, [], $sinGuiaTransportista);
+                $now = now()->toDateTimeString();
 
-            $idEmpleadoRegistro = null;
-            if ($request) {
-                $authUser = $request->attributes->get('auth_user');
-                if ($authUser && ! empty($authUser->id_empleado)) {
-                    $idEmpleadoRegistro = (int) $authUser->id_empleado;
+                $payload = self::build_guia_payload($data, $documentos, $sinGuiaTransportista);
+                $payload['id_empleado_registro'] = $idEmpleadoRegistro;
+                $payload['estado'] = EstadoGuiaPrimerTramo::Activo->value;
+                $payload['created_at'] = $now;
+
+                $guiaId = GuiasPrimerTramoData::insert_guia($payload);
+
+                $rows = [];
+                foreach ($items as $item) {
+                    $rows[] = [
+                        'id_guia' => $guiaId,
+                        'id_lote_mineral' => self::to_nullable_int($item['id_lote_mineral'] ?? null),
+                        'id_particion_lote_mineral' => self::to_nullable_int($item['id_particion_lote_mineral'] ?? null),
+                        'peso_inicial' => isset($item['peso_inicial']) && $item['peso_inicial'] !== null
+                            ? round((float) $item['peso_inicial'], 6)
+                            : 0.0,
+                        'peso_final' => isset($item['peso_final']) && $item['peso_final'] !== null
+                            ? round((float) $item['peso_final'], 6)
+                            : 0.0,
+                        'peso_neto' => isset($item['peso_neto']) && $item['peso_neto'] !== null
+                            ? round((float) $item['peso_neto'], 6)
+                            : 0.0,
+                        'created_at' => $now,
+                    ];
                 }
-            }
+                GuiasPrimerTramoData::insert_lotes_guia($rows);
 
-            $documentos = self::build_documentos($archivos, [], $sinGuiaTransportista);
-
-            $valoresNuevos = [
-                'id_sucursal' => (int) $data['id_sucursal'],
-                'id_proveedor' => (int) $data['id_proveedor'],
-                'id_concesion' => (int) $data['id_concesion'],
-                'id_conductor' => (int) $data['id_conductor'],
-                'id_vehiculo' => (int) $data['id_vehiculo'],
-                'id_empresa_transporte' => isset($data['id_empresa_transporte']) && $data['id_empresa_transporte'] !== null
-                    ? (int) $data['id_empresa_transporte']
-                    : null,
-                'id_vehiculo_carreta' => isset($data['id_vehiculo_carreta']) && $data['id_vehiculo_carreta'] !== null
-                    ? (int) $data['id_vehiculo_carreta']
-                    : null,
-                'id_empresa_transporte_carreta' => isset($data['id_empresa_transporte_carreta']) && $data['id_empresa_transporte_carreta'] !== null
-                    ? (int) $data['id_empresa_transporte_carreta']
-                    : null,
-                'motivo_traslado' => $data['motivo_traslado'],
-                'condicion_ingreso' => $data['condicion_ingreso'] ?? null,
-                'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
-                'fecha_emision' => $data['fecha_emision'] ?? null,
-                'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
-                'guia_remitente' => $data['guia_remitente'] ?? null,
-                'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
-                'sin_guia_transportista' => $sinGuiaTransportista,
-                'documentos' => json_encode($documentos),
-                'id_recepcion_unidad' => isset($data['id_recepcion_unidad']) && $data['id_recepcion_unidad'] !== null
-                    ? (int) $data['id_recepcion_unidad']
-                    : null,
-                'con_no_conformidad' => filter_var($data['con_no_conformidad'] ?? false, FILTER_VALIDATE_BOOLEAN),
-                'peso_guia_remision' => isset($data['peso_guia_remision']) && $data['peso_guia_remision'] !== null
-                    ? round((float) $data['peso_guia_remision'], 2)
-                    : 0.00,
-                'peso_vehicular_total' => isset($data['peso_vehicular_total']) && $data['peso_vehicular_total'] !== null
-                    ? round((float) $data['peso_vehicular_total'], 2)
-                    : 0.00,
-                'id_empleado_registro' => $idEmpleadoRegistro,
-                'estado' => EstadoGuiaPrimerTramo::Activo->value,
-                'created_at' => now()->toDateTimeString(),
-            ];
-
-            $guiaId = DB::table('guia_primer_tramo')->insertGetId($valoresNuevos);
-
-            $now = now()->toDateTimeString();
-            $rows = [];
-            foreach ($items as $item) {
-                $rows[] = [
-                    'id_guia_primer_tramo' => $guiaId,
-                    'id_lote_mineral' => isset($item['id_lote_mineral']) && $item['id_lote_mineral'] !== null
-                        ? (int) $item['id_lote_mineral']
-                        : null,
-                    'id_particion_lote_mineral' => isset($item['id_particion_lote_mineral']) && $item['id_particion_lote_mineral'] !== null
-                        ? (int) $item['id_particion_lote_mineral']
-                        : null,
-                    'peso_inicial' => isset($item['peso_inicial']) && $item['peso_inicial'] !== null
-                        ? round((float) $item['peso_inicial'], 2)
-                        : null,
-                    'peso_final' => isset($item['peso_final']) && $item['peso_final'] !== null
-                        ? round((float) $item['peso_final'], 2)
-                        : null,
-                    'peso_neto' => isset($item['peso_neto']) && $item['peso_neto'] !== null
-                        ? round((float) $item['peso_neto'], 2)
-                        : null,
-                    'created_at' => $now,
-                ];
-            }
-            DB::table('lote_guia')->insert($rows);
-
-            DB::commit();
+                return $guiaId;
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
             return ApiResponse::error('Error al registrar la guía: '.$e->getMessage());
         }
 
         $guiaCreada = GuiasPrimerTramoData::get_guia_by_id($guiaId);
 
-        self::sincronizar_guia_unidad(
-            (int) ($valoresNuevos['id_recepcion_unidad'] ?? 0),
-            (int) ($valoresNuevos['id_proveedor'] ?? 0),
-            $guiaRemitente !== '' ? $guiaRemitente : null,
-            $guiaTransportista,
-            $idEmpleadoRegistro,
-            $guiaId,
-            $documentos
-        );
-
-        return ApiResponse::success($guiaCreada, 'Guía de primer tramo registrada correctamente.');
+        return ApiResponse::success($guiaCreada, 'Guía registrada correctamente.');
     }
 
     /**
-     * Actualizar una guía de primer tramo con sus items.
+     * Actualizar una guía existente con sus items en `guia` y `lote_guia`.
+     * Nota: `guia` no tiene columna `log_cambios`; `lote_guia` sí registra auditoría de pesos.
      */
     public static function actualizar_guia(int $id, array $data, array $items, array $archivos, ?Request $request = null): array
     {
@@ -740,9 +479,9 @@ class GuiasPrimerTramoService
             return ApiResponse::error('Debe agregar al menos un item a la guía.');
         }
 
-        $guiaPrevio = DB::table('guia_primer_tramo')->where('id', $id)->first();
+        $guiaPrevio = GuiasPrimerTramoData::get_guia_raw($id);
         if (! $guiaPrevio) {
-            return ApiResponse::error('No se encontró la guía de primer tramo.');
+            return ApiResponse::error('No se encontró la guía.', ['codigo' => 'NO_ENCONTRADA']);
         }
 
         $sinGuiaTransportista = ! empty($data['sin_guia_transportista']);
@@ -772,437 +511,50 @@ class GuiasPrimerTramoService
         }
 
         try {
-            DB::beginTransaction();
+            DB::transaction(function () use ($id, $guiaPrevio, $data, $items, $archivos, $request, $sinGuiaTransportista) {
+                $previosDocumentos = isset($guiaPrevio->documentos) ? json_decode($guiaPrevio->documentos, true) ?? [] : [];
+                $documentos = self::build_documentos(
+                    $archivos,
+                    is_array($previosDocumentos) ? $previosDocumentos : [],
+                    $sinGuiaTransportista
+                );
 
-            $previosDocumentos = isset($guiaPrevio->documentos) ? json_decode($guiaPrevio->documentos, true) ?? [] : [];
-            $documentos = self::build_documentos(
-                $archivos,
-                is_array($previosDocumentos) ? $previosDocumentos : [],
-                $sinGuiaTransportista
-            );
+                $payload = self::build_guia_payload($data, $documentos, $sinGuiaTransportista);
+                GuiasPrimerTramoData::update_guia($id, $payload);
 
-            $nuevosValoresCab = [
-                'id_sucursal' => (int) $data['id_sucursal'],
-                'id_proveedor' => (int) $data['id_proveedor'],
-                'id_concesion' => (int) $data['id_concesion'],
-                'id_conductor' => (int) $data['id_conductor'],
-                'id_vehiculo' => (int) $data['id_vehiculo'],
-                'id_empresa_transporte' => isset($data['id_empresa_transporte']) && $data['id_empresa_transporte'] !== null
-                    ? (int) $data['id_empresa_transporte']
-                    : null,
-                'id_vehiculo_carreta' => isset($data['id_vehiculo_carreta']) && $data['id_vehiculo_carreta'] !== null
-                    ? (int) $data['id_vehiculo_carreta']
-                    : null,
-                'id_empresa_transporte_carreta' => isset($data['id_empresa_transporte_carreta']) && $data['id_empresa_transporte_carreta'] !== null
-                    ? (int) $data['id_empresa_transporte_carreta']
-                    : null,
-                'motivo_traslado' => $data['motivo_traslado'],
-                'condicion_ingreso' => $data['condicion_ingreso'] ?? null,
-                'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
-                'fecha_emision' => $data['fecha_emision'] ?? null,
-                'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
-                'guia_remitente' => $data['guia_remitente'] ?? null,
-                'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
-                'sin_guia_transportista' => $sinGuiaTransportista,
-                'id_recepcion_unidad' => isset($data['id_recepcion_unidad']) && $data['id_recepcion_unidad'] !== null
-                    ? (int) $data['id_recepcion_unidad']
-                    : null,
-                'con_no_conformidad' => filter_var($data['con_no_conformidad'] ?? false, FILTER_VALIDATE_BOOLEAN),
-                'peso_guia_remision' => isset($data['peso_guia_remision']) && $data['peso_guia_remision'] !== null
-                    ? round((float) $data['peso_guia_remision'], 2)
-                    : 0.00,
-                'peso_vehicular_total' => isset($data['peso_vehicular_total']) && $data['peso_vehicular_total'] !== null
-                    ? round((float) $data['peso_vehicular_total'], 2)
-                    : 0.00,
-                'documentos' => $documentos,
-            ];
+                $idEmpleado = self::get_auth_empleado_id($request);
+                $now = now()->toDateTimeString();
+                $pairsActuales = [];
 
-            // --- AUDITORÍA DE CAMBIOS ---
-            $cambios = [];
-            $camposAuditar = [
-                'id_sucursal' => [
-                    'nombre' => 'Sucursal',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $s = DB::table('sucursal')->where('id', $id)->first();
+                foreach ($items as $item) {
+                    $idLoteMineral = self::to_nullable_int($item['id_lote_mineral'] ?? null);
+                    $idParticion = self::to_nullable_int($item['id_particion_lote_mineral'] ?? null);
+                    $pairsActuales[] = ['lote' => $idLoteMineral, 'part' => $idParticion];
 
-                        return $s ? $s->nombre : "ID #$id";
-                    },
-                ],
-                'id_proveedor' => [
-                    'nombre' => 'Proveedor',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $p = DB::table('proveedor')->where('id', $id)->first();
+                    $pesoInicial = isset($item['peso_inicial']) && $item['peso_inicial'] !== null ? round((float) $item['peso_inicial'], 6) : 0.0;
+                    $pesoFinal = isset($item['peso_final']) && $item['peso_final'] !== null ? round((float) $item['peso_final'], 6) : 0.0;
+                    $pesoNeto = isset($item['peso_neto']) && $item['peso_neto'] !== null ? round((float) $item['peso_neto'], 6) : 0.0;
 
-                        return $p ? $p->razon_social : "ID #$id";
-                    },
-                ],
-                'id_concesion' => [
-                    'nombre' => 'Concesión',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $c = DB::table('concesion')->where('id', $id)->first();
+                    $existente = GuiasPrimerTramoData::get_lote_guia_existente($id, $idLoteMineral, $idParticion);
 
-                        return $c ? $c->nombre : "ID #$id";
-                    },
-                ],
-                'id_conductor' => [
-                    'nombre' => 'Conductor',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $c = DB::table('conductor')->where('id', $id)->first();
-
-                        return $c ? trim($c->nombre.' '.$c->apellido) : "ID #$id";
-                    },
-                ],
-                'id_vehiculo' => [
-                    'nombre' => 'Vehículo tractor',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $v = DB::table('vehiculo')->where('id', $id)->first();
-                        if ($v) {
-                            return $v->placa;
-                        }
-
-                        return "ID #$id";
-                    },
-                ],
-                'id_empresa_transporte' => [
-                    'nombre' => 'Empresa transporte',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $et = DB::table('empresa_transporte')->where('id', $id)->first();
-
-                        return $et ? $et->razon_social : "ID #$id";
-                    },
-                ],
-                'id_vehiculo_carreta' => [
-                    'nombre' => 'Carreta',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $v = DB::table('vehiculo')->where('id', $id)->first();
-                        if ($v) {
-                            return $v->placa;
-                        }
-
-                        return "ID #$id";
-                    },
-                ],
-                'id_empresa_transporte_carreta' => [
-                    'nombre' => 'Empresa transp. carreta',
-                    'tipo' => 'int',
-                    'resolver' => function ($id) {
-                        if (! $id) {
-                            return null;
-                        }
-                        $et = DB::table('empresa_transporte')->where('id', $id)->first();
-
-                        return $et ? $et->razon_social : "ID #$id";
-                    },
-                ],
-                'motivo_traslado' => ['nombre' => 'Motivo de traslado', 'tipo' => 'string'],
-                'condicion_ingreso' => ['nombre' => 'Condición de ingreso', 'tipo' => 'string'],
-                'fecha_inicio_traslado' => ['nombre' => 'Fecha inicio traslado', 'tipo' => 'string'],
-                'fecha_emision' => ['nombre' => 'Fecha de emisión', 'tipo' => 'string'],
-                'fecha_en_planta' => ['nombre' => 'Fecha en planta', 'tipo' => 'string'],
-                'guia_remitente' => ['nombre' => 'Guía remitente', 'tipo' => 'string'],
-                'guia_transportista' => ['nombre' => 'Guía transportista', 'tipo' => 'string'],
-                'sin_guia_transportista' => ['nombre' => 'Sin guía transportista', 'tipo' => 'bool'],
-                'con_no_conformidad' => ['nombre' => 'Con no conformidad', 'tipo' => 'bool'],
-                'peso_guia_remision' => ['nombre' => 'Peso guía de remisión', 'tipo' => 'string'],
-                'peso_vehicular_total' => ['nombre' => 'Peso vehicular total', 'tipo' => 'string'],
-            ];
-
-            foreach ($camposAuditar as $campoBd => $meta) {
-                $valAnt = $guiaPrevio->$campoBd ?? null;
-                $valNue = array_key_exists($campoBd, $data) ? $data[$campoBd] : null;
-
-                if ($meta['tipo'] === 'int') {
-                    $valAnt = $valAnt !== null ? (int) $valAnt : null;
-                    $valNue = ($valNue !== null && $valNue !== '') ? (int) $valNue : null;
-                } elseif ($meta['tipo'] === 'bool') {
-                    $valAnt = ! empty($valAnt);
-                    $valNue = ! empty($valNue);
-                } else {
-                    $valAnt = $valAnt !== null ? trim((string) $valAnt) : '';
-                    $valNue = $valNue !== null ? trim((string) $valNue) : '';
-                }
-
-                if ($valAnt !== $valNue) {
-                    $valAntLabel = isset($meta['resolver']) ? $meta['resolver']($valAnt) : $valAnt;
-                    $valNueLabel = isset($meta['resolver']) ? $meta['resolver']($valNue) : $valNue;
-
-                    $cambios[] = [
-                        'campo_bd' => $campoBd,
-                        'campo' => $meta['nombre'],
-                        'valor_anterior' => $valAntLabel,
-                        'valor_nuevo' => $valNueLabel,
-                    ];
-                }
-            }
-
-            // Comparar items (lotes o particiones) asociados.
-            $vAntItems = DB::table('lote_guia')->where('id_guia_primer_tramo', $id)->get();
-            $oldItemsKey = [];
-            foreach ($vAntItems as $ol) {
-                if ($ol->id_particion_lote_mineral !== null) {
-                    $key = 'PART:'.$ol->id_particion_lote_mineral;
-                    $plm = DB::table('particion_lote_mineral')->where('id', $ol->id_particion_lote_mineral)->first();
-                    $label = $plm ? ($plm->correlativo ?? "Partición #{$ol->id_particion_lote_mineral}") : "Partición #{$ol->id_particion_lote_mineral}";
-                } else {
-                    $key = 'LOTE:'.$ol->id_lote_mineral;
-                    $lm = DB::table('lote_mineral')->where('id', $ol->id_lote_mineral)->first();
-                    $label = $lm ? ($lm->correlativo ?? "Lote #{$ol->id_lote_mineral}") : "Lote #{$ol->id_lote_mineral}";
-                }
-                $oldItemsKey[$key] = $label;
-            }
-
-            $newItemsKey = [];
-            foreach ($items as $nl) {
-                $idL = $nl['id_lote_mineral'] ?? null;
-                $idP = $nl['id_particion_lote_mineral'] ?? null;
-                if ($idP !== null && $idP !== '') {
-                    $key = 'PART:'.(int) $idP;
-                    $plm = DB::table('particion_lote_mineral')->where('id', (int) $idP)->first();
-                    $label = $plm ? ($plm->correlativo ?? "Partición #{$idP}") : "Partición #{$idP}";
-                } else {
-                    $key = 'LOTE:'.(int) $idL;
-                    $lm = DB::table('lote_mineral')->where('id', (int) $idL)->first();
-                    $label = $lm ? ($lm->correlativo ?? "Lote #{$idL}") : "Lote #{$idL}";
-                }
-                $newItemsKey[$key] = $label;
-            }
-
-            foreach (array_diff_key($newItemsKey, $oldItemsKey) as $key => $label) {
-                $cambios[] = [
-                    'campo_bd' => 'item_asociado',
-                    'campo' => 'Item asociado',
-                    'valor_anterior' => '—',
-                    'valor_nuevo' => $label,
-                ];
-            }
-
-            foreach (array_diff_key($oldItemsKey, $newItemsKey) as $key => $label) {
-                $cambios[] = [
-                    'campo_bd' => 'item_desasociado',
-                    'campo' => 'Item desasociado',
-                    'valor_anterior' => $label,
-                    'valor_nuevo' => '—',
-                ];
-            }
-
-            // --- AUDITORÍA DE DOCUMENTOS ---
-            // Compara los archivos previos contra el `$documentos` recién
-            // construido por build_documentos(). Solo registra cuando hay un
-            // cambio real (alta, reemplazo, eliminación). El cambio del bool
-            // `sin_guia_transportista` ya cubre la transición de transportista.
-            $docFields = [
-                'guia_remitente' => 'Documento guía remitente',
-                'guia_transportista' => 'Documento guía transportista',
-                'nota_no_conformidad' => 'Documento nota de no conformidad',
-            ];
-            foreach ($docFields as $docKey => $docLabel) {
-                $previoDoc = is_array($previosDocumentos) ? ($previosDocumentos[$docKey] ?? null) : null;
-                $nuevoDoc = $documentos[$docKey] ?? null;
-
-                $archivoSubido = $archivos[$docKey] ?? null;
-                $previoTenia = is_array($previoDoc) && ! empty($previoDoc['nombre_original']);
-                $nuevoTiene = is_array($nuevoDoc) && ! empty($nuevoDoc['nombre_original']);
-
-                if ($archivoSubido !== null) {
-                    // El operador subió un archivo en este submit.
-                    $nuevoLabel = $nuevoDoc['nombre_original'] ?? 'archivo';
-                    if ($previoTenia) {
-                        $previoLabel = $previoDoc['nombre_original'];
-                        if ($previoLabel !== $nuevoLabel) {
-                            $cambios[] = [
-                                'campo_bd' => "documento_{$docKey}",
-                                'campo' => $docLabel,
-                                'valor_anterior' => $previoLabel,
-                                'valor_nuevo' => $nuevoLabel,
-                            ];
-                        }
-                    } else {
-                        $cambios[] = [
-                            'campo_bd' => "documento_{$docKey}",
-                            'campo' => $docLabel,
-                            'valor_anterior' => '—',
-                            'valor_nuevo' => $nuevoLabel,
-                        ];
+                    if (! $existente) {
+                        GuiasPrimerTramoData::insert_lotes_guia([[
+                            'id_guia' => $id,
+                            'id_lote_mineral' => $idLoteMineral,
+                            'id_particion_lote_mineral' => $idParticion,
+                            'peso_inicial' => $pesoInicial,
+                            'peso_final' => $pesoFinal,
+                            'peso_neto' => $pesoNeto,
+                            'log_cambios' => null,
+                            'created_at' => $now,
+                        ]]);
+                        continue;
                     }
-                } elseif ($previoTenia && ! $nuevoTiene) {
-                    // No se subió archivo nuevo y el previo existía pero ya
-                    // no está en el resultado. Cubre el caso de borrado
-                    // explícito (cuando el operador elimina desde el picker).
-                    $cambios[] = [
-                        'campo_bd' => "documento_{$docKey}",
-                        'campo' => $docLabel,
-                        'valor_anterior' => $previoDoc['nombre_original'],
-                        'valor_nuevo' => '—',
-                    ];
-                }
-            }
 
-            // --- AUDITORÍA DE PESOS DOCUMENTARIOS EN LOTE_GUIA ---
-            // Compara los pesos documentarios enviados para cada item contra
-            // los valores actuales en lote_guia si ya existía.
-            foreach ($items as $item) {
-                $idLoteMineral = isset($item['id_lote_mineral']) && $item['id_lote_mineral'] !== null
-                    ? (int) $item['id_lote_mineral']
-                    : null;
-                $idParticion = isset($item['id_particion_lote_mineral']) && $item['id_particion_lote_mineral'] !== null
-                    ? (int) $item['id_particion_lote_mineral']
-                    : null;
-
-                $existente = DB::table('lote_guia')
-                    ->where('id_guia_primer_tramo', $id)
-                    ->where(function ($q) use ($idLoteMineral, $idParticion) {
-                        if ($idParticion !== null) {
-                            $q->where('id_particion_lote_mineral', $idParticion);
-                        } else {
-                            $q->where('id_lote_mineral', $idLoteMineral)
-                                ->whereNull('id_particion_lote_mineral');
-                        }
-                    })
-                    ->first();
-
-                if (! $existente) {
-                    continue;
-                }
-
-                $correlativo = 'Item';
-                if ($idParticion !== null) {
-                    $part = DB::table('particion_lote_mineral')->where('id', $idParticion)->first();
-                    $correlativo = $part->correlativo ?? "Partición #{$idParticion}";
-                } elseif ($idLoteMineral !== null) {
-                    $lote = DB::table('lote_mineral')->where('id', $idLoteMineral)->first();
-                    $correlativo = $lote->correlativo ?? "Lote #{$idLoteMineral}";
-                }
-                $prefijo = "{$correlativo} — ";
-
-                $pesoChecks = [
-                    'peso_inicial' => 'Peso inicial (guía)',
-                    'peso_final' => 'Peso final (guía)',
-                    'peso_neto' => 'Peso neto (guía)',
-                ];
-
-                foreach ($pesoChecks as $field => $label) {
-                    $valAnt = $existente->$field !== null ? (float) $existente->$field : 0.0;
-                    $valNue = isset($item[$field]) && $item[$field] !== null ? round((float) $item[$field], 2) : 0.0;
-                    if (abs($valAnt - $valNue) > 0.01) {
-                        $cambios[] = [
-                            'campo_bd' => "lote_guia.{$field}",
-                            'campo' => $prefijo.$label,
-                            'valor_anterior' => round($valAnt, 2),
-                            'valor_nuevo' => $valNue,
-                        ];
-                    }
-                }
-            }
-
-            // Registrar auditoría si hubo algún cambio
-            $logActual = isset($guiaPrevio->log_cambios) ? json_decode($guiaPrevio->log_cambios, true) ?? [] : [];
-            $idEmpleado = null;
-            if ($request) {
-                $authUser = $request->attributes->get('auth_user');
-                if ($authUser && ! empty($authUser->id_empleado)) {
-                    $idEmpleado = (int) $authUser->id_empleado;
-                }
-            }
-            if (! empty($cambios)) {
-                $nuevoLog = RES_CambiosLog::crear($idEmpleado ?? 0, $data['motivo'] ?? null, $cambios);
-                array_unshift($logActual, $nuevoLog);
-            }
-
-            DB::table('guia_primer_tramo')->where('id', $id)->update([
-                'id_sucursal' => $nuevosValoresCab['id_sucursal'],
-                'id_proveedor' => $nuevosValoresCab['id_proveedor'],
-                'id_concesion' => $nuevosValoresCab['id_concesion'],
-                'id_conductor' => $nuevosValoresCab['id_conductor'],
-                'id_vehiculo' => $nuevosValoresCab['id_vehiculo'],
-                'id_empresa_transporte' => $nuevosValoresCab['id_empresa_transporte'],
-                'id_vehiculo_carreta' => $nuevosValoresCab['id_vehiculo_carreta'],
-                'id_empresa_transporte_carreta' => $nuevosValoresCab['id_empresa_transporte_carreta'],
-                'motivo_traslado' => $nuevosValoresCab['motivo_traslado'],
-                'condicion_ingreso' => $nuevosValoresCab['condicion_ingreso'],
-                'fecha_inicio_traslado' => $nuevosValoresCab['fecha_inicio_traslado'],
-                'fecha_emision' => $nuevosValoresCab['fecha_emision'],
-                'fecha_en_planta' => $nuevosValoresCab['fecha_en_planta'],
-                'guia_remitente' => $nuevosValoresCab['guia_remitente'],
-                'guia_transportista' => $nuevosValoresCab['guia_transportista'],
-                'sin_guia_transportista' => $nuevosValoresCab['sin_guia_transportista'],
-                'id_recepcion_unidad' => $nuevosValoresCab['id_recepcion_unidad'],
-                'con_no_conformidad' => $nuevosValoresCab['con_no_conformidad'],
-                'peso_guia_remision' => $nuevosValoresCab['peso_guia_remision'],
-                'peso_vehicular_total' => $nuevosValoresCab['peso_vehicular_total'],
-                'documentos' => json_encode($documentos),
-                'log_cambios' => json_encode($logActual),
-            ]);
-
-            // Sincronizar items (lote o partición) y sus pesos documentarios
-            $now = now()->toDateTimeString();
-            foreach ($items as $item) {
-                $idLoteMineral = isset($item['id_lote_mineral']) && $item['id_lote_mineral'] !== null
-                    ? (int) $item['id_lote_mineral']
-                    : null;
-                $idParticion = isset($item['id_particion_lote_mineral']) && $item['id_particion_lote_mineral'] !== null
-                    ? (int) $item['id_particion_lote_mineral']
-                    : null;
-
-                $pesoInicial = isset($item['peso_inicial']) && $item['peso_inicial'] !== null ? round((float) $item['peso_inicial'], 2) : 0.00;
-                $pesoFinal = isset($item['peso_final']) && $item['peso_final'] !== null ? round((float) $item['peso_final'], 2) : 0.00;
-                $pesoNeto = isset($item['peso_neto']) && $item['peso_neto'] !== null ? round((float) $item['peso_neto'], 2) : 0.00;
-
-                $existente = DB::table('lote_guia')
-                    ->where('id_guia_primer_tramo', $id)
-                    ->where(function ($q) use ($idLoteMineral, $idParticion) {
-                        if ($idParticion !== null) {
-                            $q->where('id_particion_lote_mineral', $idParticion);
-                        } else {
-                            $q->where('id_lote_mineral', $idLoteMineral)
-                                ->whereNull('id_particion_lote_mineral');
-                        }
-                    })
-                    ->first();
-
-                if (! $existente) {
-                    DB::table('lote_guia')->insert([
-                        'id_guia_primer_tramo' => $id,
-                        'id_lote_mineral' => $idLoteMineral,
-                        'id_particion_lote_mineral' => $idParticion,
-                        'peso_inicial' => $pesoInicial,
-                        'peso_final' => $pesoFinal,
-                        'peso_neto' => $pesoNeto,
-                        'log_cambios' => null,
-                        'created_at' => $now,
-                    ]);
-                } else {
                     $cambiosItem = [];
-                    $valAntIni = $existente->peso_inicial !== null ? round((float) $existente->peso_inicial, 2) : 0.00;
-                    $valAntFin = $existente->peso_final !== null ? round((float) $existente->peso_final, 2) : 0.00;
-                    $valAntNet = $existente->peso_neto !== null ? round((float) $existente->peso_neto, 2) : 0.00;
+                    $valAntIni = $existente->peso_inicial !== null ? round((float) $existente->peso_inicial, 6) : 0.0;
+                    $valAntFin = $existente->peso_final !== null ? round((float) $existente->peso_final, 6) : 0.0;
+                    $valAntNet = $existente->peso_neto !== null ? round((float) $existente->peso_neto, 6) : 0.0;
 
                     if (abs($valAntIni - $pesoInicial) > 0.01) {
                         $cambiosItem[] = [
@@ -1242,95 +594,100 @@ class GuiasPrimerTramoService
                         $updateLoteGuia['log_cambios'] = json_encode($logItemActual);
                     }
 
-                    DB::table('lote_guia')
-                        ->where('id', $existente->id)
-                        ->update($updateLoteGuia);
+                    GuiasPrimerTramoData::update_lote_guia((int) $existente->id, $updateLoteGuia);
                 }
-            }
 
-            // Eliminar items que ya no están en la nueva lista
-            $pairsActuales = [];
-            foreach ($items as $item) {
-                $idLoteMineral = isset($item['id_lote_mineral']) && $item['id_lote_mineral'] !== null
-                    ? (int) $item['id_lote_mineral']
-                    : null;
-                $idParticion = isset($item['id_particion_lote_mineral']) && $item['id_particion_lote_mineral'] !== null
-                    ? (int) $item['id_particion_lote_mineral']
-                    : null;
-                $pairsActuales[] = ['lote' => $idLoteMineral, 'part' => $idParticion];
-            }
-
-            $existentes = DB::table('lote_guia')->where('id_guia_primer_tramo', $id)->get();
-            foreach ($existentes as $ex) {
-                $match = false;
-                foreach ($pairsActuales as $p) {
-                    if ($p['part'] !== null) {
-                        if ((int) $ex->id_particion_lote_mineral === $p['part']) {
-                            $match = true;
-                            break;
-                        }
-                    } else {
-                        if ((int) $ex->id_lote_mineral === $p['lote'] && $ex->id_particion_lote_mineral === null) {
+                $existentes = GuiasPrimerTramoData::get_lotes_guia_raw($id);
+                foreach ($existentes as $ex) {
+                    $match = false;
+                    foreach ($pairsActuales as $p) {
+                        if ($p['part'] !== null) {
+                            if ((int) $ex->id_particion_lote_mineral === $p['part']) {
+                                $match = true;
+                                break;
+                            }
+                        } elseif ((int) $ex->id_lote_mineral === $p['lote'] && $ex->id_particion_lote_mineral === null) {
                             $match = true;
                             break;
                         }
                     }
+                    if (! $match) {
+                        GuiasPrimerTramoData::delete_lote_guia((int) $ex->id);
+                    }
                 }
-                if (! $match) {
-                    DB::table('lote_guia')->where('id', $ex->id)->delete();
-                }
-            }
-
-            DB::commit();
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
             return ApiResponse::error('Error al actualizar la guía: '.$e->getMessage());
         }
 
         $guiaActualizada = GuiasPrimerTramoData::get_guia_by_id($id);
 
-        self::sincronizar_guia_unidad(
-            (int) ($nuevosValoresCab['id_recepcion_unidad'] ?? 0),
-            (int) ($nuevosValoresCab['id_proveedor'] ?? 0),
-            $guiaRemitente !== '' ? $guiaRemitente : null,
-            $guiaTransportista,
-            $idEmpleado ?? null,
-            $id,
-            $documentos
-        );
-
-        return ApiResponse::success($guiaActualizada, 'Guía de primer tramo actualizada correctamente.');
+        return ApiResponse::success($guiaActualizada, 'Guía actualizada correctamente.');
     }
 
     /**
-     * Anular una guía de primer tramo (cambiar estado a Inactivo).
+     * Anular una guía (cambiar estado a Anulado).
      */
     public static function anular_guia(int $id, ?Request $request = null): array
     {
+        $guia = GuiasPrimerTramoData::get_guia_raw($id);
+        if (! $guia) {
+            return ApiResponse::error('No se encontró la guía.', ['codigo' => 'NO_ENCONTRADA']);
+        }
+
         try {
-            DB::beginTransaction();
-
-            $guia = DB::table('guia_primer_tramo')->where('id', $id)->first();
-            if (! $guia) {
-                DB::rollBack();
-
-                return ApiResponse::error('No se encontró la guía de primer tramo.');
-            }
-
-            DB::table('guia_primer_tramo')->where('id', $id)->update([
-                'estado' => EstadoGuiaPrimerTramo::Anulado->value,
-            ]);
-
-            DB::commit();
+            DB::transaction(function () use ($id) {
+                GuiasPrimerTramoData::update_guia($id, [
+                    'estado' => EstadoGuiaPrimerTramo::Anulado->value,
+                ]);
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
             return ApiResponse::error('Error al anular la guía: '.$e->getMessage());
         }
 
         $guiaAnulada = GuiasPrimerTramoData::get_guia_by_id($id);
 
-        return ApiResponse::success($guiaAnulada, 'Guía de primer tramo anulada correctamente.');
+        return ApiResponse::success($guiaAnulada, 'Guía anulada correctamente.');
+    }
+
+    /**
+     * Enviar por correo la guía firmada y sus documentos adjuntos.
+     */
+    public static function enviar_correo(int $id, string $correo, ?string $mensaje = null): array
+    {
+        $guia = GuiasPrimerTramoData::get_guia_by_id($id);
+        if (! $guia) {
+            return ApiResponse::error('No se encontró la guía.', ['codigo' => 'NO_ENCONTRADA']);
+        }
+
+        $emisorNombre = match ($guia['emisor'] ?? 'Proveedor') {
+            'Empresa' => $guia['empresa_emisora_razon_social'] ?? null,
+            'Cliente' => $guia['cliente_razon_social'] ?? null,
+            default => $guia['proveedor_razon_social'] ?? null,
+        };
+
+        $datosGuia = [
+            'guia_remitente' => $guia['guia_remitente'] ?? null,
+            'guia_transportista' => $guia['guia_transportista'] ?? null,
+            'momento' => $guia['momento'] ?? null,
+            'motivo_traslado' => $guia['motivo_traslado'] ?? null,
+            'fecha_emision' => $guia['fecha_emision'] ?? null,
+            'emisor_nombre' => $emisorNombre,
+            'mensaje' => $mensaje !== null && trim($mensaje) !== '' ? trim($mensaje) : null,
+        ];
+
+        $adjuntos = [];
+        $documentos = is_array($guia['documentos'] ?? null) ? $guia['documentos'] : [];
+        foreach ($documentos as $doc) {
+            if (is_array($doc) && (! empty($doc['path_relativo']) || ! empty($doc['path']))) {
+                $adjuntos[] = [
+                    'path_relativo' => $doc['path_relativo'] ?? null,
+                    'path' => $doc['path'] ?? null,
+                    'nombre_original' => $doc['nombre_original'] ?? null,
+                ];
+            }
+        }
+
+        return CorreoService::enviar_guia_firmada($correo, $datosGuia, $adjuntos);
     }
 }

@@ -70,7 +70,11 @@ class ComprobanteNotaData
             $r->monto = (float) ($r->monto ?? 0);
             $r->es_anulado = (bool) ($r->es_anulado ?? false);
             $r->documentos = self::parse_json_array($r->documentos ?? null);
-            $r->motivo_descripcion = self::resolver_descripcion_motivo((string) $r->tipo, (string) ($r->motivo ?? ''));
+            $motivo = (string) ($r->motivo ?? '');
+            $tipo = (string) $r->tipo;
+            $r->motivo_descripcion = self::resolver_descripcion_motivo($tipo, $motivo);
+            $r->signo = self::resolver_signo_nota($tipo, $motivo);
+            $r->afecta_monto = $r->signo !== 0;
 
             $porComprobante[$r->id_comprobante_compra][] = $r;
         }
@@ -79,8 +83,24 @@ class ComprobanteNotaData
     }
 
     /**
+     * Motivos de Nota de Crédito que NO afectan el monto neto (no son dirimencia).
+     */
+    public const MOTIVOS_NC_NO_MONETARIOS = [
+        'Modificación de datos',
+        'Anulación de la operación',
+        '01',
+        '02',
+        '03',
+    ];
+
+    /**
+     * Motivo de Nota de Débito que resta en lugar de sumar.
+     */
+    public const MOTIVO_ND_DESCUENTO = 'Descuento en el valor';
+
+    /**
      * Resolver la descripción oficial del motivo según el tipo de nota.
-     * Cada tipo tiene su propio catálogo SUNAT, por eso se consulta por separado.
+     * Soporta tanto los motivos descriptivos vigentes como el catálogo SUNAT legado.
      */
     public static function resolver_descripcion_motivo(string $tipo, string $codigo): ?string
     {
@@ -89,10 +109,23 @@ class ComprobanteNotaData
         }
 
         if ($tipo === 'Debito') {
-            return MotivoNotaDebitoComprobante::tryFrom($codigo)?->descripcion();
+            return MotivoNotaDebitoComprobante::tryFrom($codigo)?->descripcion() ?? $codigo;
         }
 
-        return MotivoNotaCreditoComprobante::tryFrom($codigo)?->descripcion();
+        return MotivoNotaCreditoComprobante::tryFrom($codigo)?->descripcion() ?? $codigo;
+    }
+
+    /**
+     * Determina el signo contable que aplica una nota sobre el monto neto:
+     * -1 resta, +1 suma, 0 no altera montos.
+     */
+    public static function resolver_signo_nota(string $tipo, string $motivo): int
+    {
+        if ($tipo === 'Credito') {
+            return in_array($motivo, self::MOTIVOS_NC_NO_MONETARIOS, true) ? 0 : -1;
+        }
+
+        return $motivo === self::MOTIVO_ND_DESCUENTO ? -1 : 1;
     }
 
     /**
@@ -112,17 +145,22 @@ class ComprobanteNotaData
     }
 
     /**
-     * Verificar si el comprobante tiene una nota vigente del tipo indicado.
+     * Verificar si el comprobante tiene una nota monetaria (dirimencia) vigente del tipo indicado.
      *
      * @param  string  $tipo  valor del enum TipoNotaComprobante
      */
     public static function existe_nota_vigente_de_tipo(int $idComprobante, string $tipo): bool
     {
-        return DB::table('comprobante_nota')
+        $query = DB::table('comprobante_nota')
             ->where('id_comprobante_compra', $idComprobante)
             ->where('es_anulado', 0)
-            ->where('tipo', $tipo)
-            ->exists();
+            ->where('tipo', $tipo);
+
+        if ($tipo === 'Credito') {
+            $query->whereNotIn('motivo', self::MOTIVOS_NC_NO_MONETARIOS);
+        }
+
+        return $query->exists();
     }
 
     /**
@@ -179,28 +217,47 @@ class ComprobanteNotaData
 
     /**
      * Suma firmada (en USD) del efecto de las notas vigentes sobre el monto neto.
-     * Crédito resta, débito suma.
+     * - NC de modificación por monto: resta (-monto).
+     * - NC de modificación de datos / anulación de la operación: 0 (no altera montos).
+     * - ND con sentido "Descuento en el valor": resta (-monto).
+     * - ND con sentido "Aumento en el valor" (o códigos SUNAT legados): suma (+monto).
      */
     public static function sumar_delta_neto(int $idComprobante): float
     {
+        $placeholders = implode(',', array_fill(0, count(self::MOTIVOS_NC_NO_MONETARIOS), '?'));
+
         $row = DB::selectOne(
-            "SELECT COALESCE(SUM(CASE WHEN tipo = 'Credito' THEN -monto ELSE monto END), 0) AS delta
+            "SELECT COALESCE(SUM(
+                CASE
+                    WHEN tipo = 'Credito' AND motivo IN ({$placeholders}) THEN 0
+                    WHEN tipo = 'Credito' THEN -monto
+                    WHEN tipo = 'Debito' AND motivo = ? THEN -monto
+                    ELSE monto
+                END
+             ), 0) AS delta
              FROM comprobante_nota
-             WHERE id_comprobante_compra = :id AND es_anulado = 0",
-            ['id' => $idComprobante]
+             WHERE id_comprobante_compra = ? AND es_anulado = 0",
+            array_merge(
+                self::MOTIVOS_NC_NO_MONETARIOS,
+                [self::MOTIVO_ND_DESCUENTO, $idComprobante]
+            )
         );
 
         return (float) ($row->delta ?? 0);
     }
 
     /**
-     * Contar notas vigentes (no anuladas) de un comprobante.
+     * Contar notas vigentes (no anuladas) de un comprobante que afectan montos (dirimencia).
      */
     public static function contar_notas_vigentes(int $idComprobante): int
     {
         return (int) DB::table('comprobante_nota')
             ->where('id_comprobante_compra', $idComprobante)
             ->where('es_anulado', 0)
+            ->where(function ($q) {
+                $q->where('tipo', '!=', 'Credito')
+                    ->orWhereNotIn('motivo', self::MOTIVOS_NC_NO_MONETARIOS);
+            })
             ->count();
     }
 
@@ -265,7 +322,6 @@ class ComprobanteNotaData
                 'con_dirimencia' => 1,
                 'correlativo_dirimencia' => $correlativo,
                 'numero_correlativo_dirimencia' => $numero,
-                'fecha_hora_dirimencia' => now(),
             ]) === 1;
     }
 

@@ -7,37 +7,25 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Resolución de las guías (remitente / transportista) que debe mostrar un
- * Ticket de Balanza.
+ * Ticket de Balanza sobre la tabla unificada `guia`.
  *
- * Hay dos tramos, con dos orígenes de registro distintos:
+ *  - **RECEPCIÓN** (`momento = 'Entrada'`): enlazada por `lote_guia.id_guia`
+ *    (partición o lote padre) o directamente por `guia.id_recepcion_unidad`.
  *
- *  - **PRIMER TRAMO** (`guia_primer_tramo`): el del ingreso del mineral a la
- *    planta (proveedor → planta). Es la guía del viaje y se vincula a los lotes
- *    o particiones que se registran en ese viaje mediante `lote_guia`.
- *    Puede registrarse en dos sitios distintos:
- *      1. En el módulo de Guías de Primer Tramo → queda enlazada al lote (o a
- *         una de sus particiones) mediante `lote_guia`.
- *      2. Al registrar la unidad de recepción → queda en
- *         `guia_primer_tramo.id_recepcion_unidad`.
- *    Antes de que exista la guía, la programación deja los números en el
- *    array JSON `recepcion_unidad.guias` (una entrada por proveedor).
- *
- *  - **SEGUNDO TRAMO** (`guia_segundo_tramo`): el del embarque del mineral
- *    procesado hacia la planta destino. Se registra en el módulo de
- *    Programación de Despachos y se enlaza por distribución
- *    (`guia_segundo_tramo.id_ditribucion`).
+ *  - **DESPACHO** (`momento = 'Salida'`): enlazada por
+ *    `guia.id_recepcion_unidad` (la unidad de recepción asociada al despacho en
+ *    `distribucion_detalle.id_recepcion_unidad`).
  */
 class GuiasData
 {
     /**
-     * Ticket de RECEPCIÓN: las guías salen de la guía de primer tramo donde se
-     * registró el lote o la partición.
+     * Ticket de RECEPCIÓN: las guías salen de la tabla unificada `guia`.
      *
      * Orden de resolución:
-     *   1. Guía de primer tramo enlazada a la partición (`lote_guia`).
-     *   2. Guía de primer tramo enlazada al lote padre (`lote_guia`).
-     *   3. Guía de primer tramo de la unidad de recepción.
-     *   4. Números capturados en la programación (`recepcion_unidad.guias`).
+     *   1. Guía enlazada a la partición (`lote_guia.id_guia`).
+     *   2. Guía enlazada al lote padre (`lote_guia.id_guia`).
+     *   3. Guía de la unidad de recepción (`momento = 'Entrada'`).
+     *   4. Cualquier guía activa de la unidad de recepción.
      *
      * @param  object  $item  Fila del ticket (se modifica in situ).
      */
@@ -49,23 +37,16 @@ class GuiasData
         $guia = null;
 
         if ($idParticion !== null) {
-            $guia = self::get_guia_primer_tramo_por_particion($idParticion);
+            $guia = self::get_guia_por_particion($idParticion);
         }
         if ($guia === null) {
-            $guia = self::get_guia_primer_tramo_por_lote($idLote);
+            $guia = self::get_guia_por_lote($idLote);
         }
-
         if ($guia === null) {
             $idUnidad = self::get_id_recepcion_unidad($idLote, $idParticion);
             if ($idUnidad !== null) {
-                $guia = self::get_guia_primer_tramo_por_recepcion($idUnidad);
-            }
-        }
-
-        if ($guia === null) {
-            $idUnidad = self::get_id_recepcion_unidad($idLote, $idParticion);
-            if ($idUnidad !== null) {
-                $guia = self::get_guia_de_la_recepcion($idUnidad);
+                $guia = self::get_guia_por_recepcion($idUnidad, 'Entrada')
+                    ?? self::get_guia_por_recepcion($idUnidad);
             }
         }
 
@@ -83,27 +64,30 @@ class GuiasData
     }
 
     /**
-     * Ticket de DESPACHO: las guías salen de la guía de segundo tramo de la
-     * distribución (la que acompaña al embarque a la planta destino). Si no
-     * hay guía de segundo tramo, se usa la del primer tramo del lote.
+     * Ticket de DESPACHO: las guías salen de la tabla unificada `guia`.
+     *
+     * Orden de resolución:
+     *   1. Guía de la unidad de recepción del despacho (`momento = 'Salida'`).
+     *   2. Última guía de despacho del lote vía `distribucion_detalle.id_recepcion_unidad`.
+     *   3. Guía de ingreso del lote (`lote_guia.id_guia`).
      *
      * @param  object  $item  Fila del ticket (se modifica in situ).
      */
     public static function aplicar_guia_despacho(
         object $item,
         int $idLote,
-        ?int $idDistribucion = null
+        ?int $idRecepcionUnidad = null
     ): void {
         $guia = null;
 
-        if ($idDistribucion !== null) {
-            $guia = self::get_guia_segundo_tramo_por_distribucion($idDistribucion);
+        if ($idRecepcionUnidad !== null) {
+            $guia = self::get_guia_por_recepcion($idRecepcionUnidad, 'Salida');
         }
         if ($guia === null) {
-            $guia = self::get_guia_segundo_tramo_por_lote($idLote);
+            $guia = self::get_guia_salida_por_lote($idLote);
         }
         if ($guia === null) {
-            $guia = self::get_guia_primer_tramo_por_lote($idLote);
+            $guia = self::get_guia_por_lote($idLote);
         }
 
         if ($guia === null) {
@@ -144,25 +128,25 @@ class GuiasData
     }
 
     /**
-     * Guía de primer tramo enlazada a una partición (`lote_guia`).
+     * Guía enlazada a una partición (`lote_guia.id_guia`).
      *
      * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
      */
-    public static function get_guia_primer_tramo_por_particion(int $idParticion): ?array
+    public static function get_guia_por_particion(int $idParticion): ?array
     {
         $row = DB::selectOne(
             'SELECT gui.id AS id,
                     gui.guia_remitente AS guia_remitente,
                     gui.guia_transportista AS guia_transportista,
                     gui.sin_guia_transportista AS sin_guia_transportista
-             FROM guia_primer_tramo gui
-             INNER JOIN lote_guia lg ON lg.id_guia_primer_tramo = gui.id
-             WHERE gui.estado = :estado_activo
+             FROM guia gui
+             INNER JOIN lote_guia lg ON lg.id_guia = gui.id
+             WHERE (gui.estado IS NULL OR gui.estado <> :estado_eliminado)
                AND lg.id_particion_lote_mineral = :id_particion
              ORDER BY gui.id ASC
              LIMIT 1',
             [
-                'estado_activo' => EstadoBase::Activo->value,
+                'estado_eliminado' => EstadoBase::Eliminado->value,
                 'id_particion' => $idParticion,
             ]
         );
@@ -171,25 +155,25 @@ class GuiasData
     }
 
     /**
-     * Guía de primer tramo enlazada a un lote (`lote_guia`).
+     * Guía enlazada a un lote (`lote_guia.id_guia`).
      *
      * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
      */
-    public static function get_guia_primer_tramo_por_lote(int $idLote): ?array
+    public static function get_guia_por_lote(int $idLote): ?array
     {
         $row = DB::selectOne(
             'SELECT gui.id AS id,
                     gui.guia_remitente AS guia_remitente,
                     gui.guia_transportista AS guia_transportista,
                     gui.sin_guia_transportista AS sin_guia_transportista
-             FROM guia_primer_tramo gui
-             INNER JOIN lote_guia lg ON lg.id_guia_primer_tramo = gui.id
-             WHERE gui.estado = :estado_activo
+             FROM guia gui
+             INNER JOIN lote_guia lg ON lg.id_guia = gui.id
+             WHERE (gui.estado IS NULL OR gui.estado <> :estado_eliminado)
                AND lg.id_lote_mineral = :id_lote
              ORDER BY gui.id ASC
              LIMIT 1',
             [
-                'estado_activo' => EstadoBase::Activo->value,
+                'estado_eliminado' => EstadoBase::Eliminado->value,
                 'id_lote' => $idLote,
             ]
         );
@@ -198,128 +182,118 @@ class GuiasData
     }
 
     /**
-     * Guía de primer tramo registrada en una unidad de recepción.
+     * Guía registrada para una unidad de recepción, opcionalmente filtrada por momento.
      *
      * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
      */
-    public static function get_guia_primer_tramo_por_recepcion(int $idRecepcionUnidad): ?array
+    public static function get_guia_por_recepcion(int $idRecepcionUnidad, ?string $momento = null): ?array
+    {
+        $sql = 'SELECT gui.id AS id,
+                       gui.guia_remitente AS guia_remitente,
+                       gui.guia_transportista AS guia_transportista,
+                       gui.sin_guia_transportista AS sin_guia_transportista
+                FROM guia gui
+                WHERE (gui.estado IS NULL OR gui.estado <> :estado_eliminado)
+                  AND gui.id_recepcion_unidad = :id_recepcion';
+
+        $params = [
+            'estado_eliminado' => EstadoBase::Eliminado->value,
+            'id_recepcion' => $idRecepcionUnidad,
+        ];
+
+        if ($momento !== null) {
+            $sql .= ' AND gui.momento = :momento';
+            $params['momento'] = $momento;
+        }
+
+        $sql .= ' ORDER BY gui.id ASC LIMIT 1';
+
+        $row = DB::selectOne($sql, $params);
+
+        return $row ? self::map_guia($row) : null;
+    }
+
+    /**
+     * Última guía de salida del despacho de un lote.
+     *
+     * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
+     */
+    public static function get_guia_salida_por_lote(int $idLote): ?array
     {
         $row = DB::selectOne(
             'SELECT gui.id AS id,
                     gui.guia_remitente AS guia_remitente,
                     gui.guia_transportista AS guia_transportista,
                     gui.sin_guia_transportista AS sin_guia_transportista
-             FROM guia_primer_tramo gui
-             WHERE gui.estado = :estado_activo
-               AND gui.id_recepcion_unidad = :id_recepcion
-             ORDER BY gui.id ASC
+             FROM distribucion_detalle ddt
+             INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
+             INNER JOIN guia gui ON gui.id_recepcion_unidad = ddt.id_recepcion_unidad
+             WHERE dd.id_lote_mineral = :id_lote
+               AND gui.momento = :momento_salida
+               AND (gui.estado IS NULL OR gui.estado <> :estado_eliminado)
+             ORDER BY gui.created_at DESC, gui.id DESC
              LIMIT 1',
             [
-                'estado_activo' => EstadoBase::Activo->value,
-                'id_recepcion' => $idRecepcionUnidad,
+                'id_lote' => $idLote,
+                'momento_salida' => 'Salida',
+                'estado_eliminado' => EstadoBase::Eliminado->value,
             ]
         );
 
         return $row ? self::map_guia($row) : null;
     }
 
+    // =========================================================================
+    // Aliases de compatibilidad temporal mientras se migran los demás módulos
+    // =========================================================================
+
     /**
-     * Números de guía capturados en la programación de la recepción
-     * (columna JSON `guias`), por si todavía no se registró la guía de primer
-     * tramo.
-     *
-     * La columna `guias` guarda una entrada por proveedor de la carga. Se
-     * devuelve la primera entrada (orden del array) que tenga algún número de
-     * guía, que es la guía principal de la unidad.
-     *
+     * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
+     */
+    public static function get_guia_primer_tramo_por_particion(int $idParticion): ?array
+    {
+        return self::get_guia_por_particion($idParticion);
+    }
+
+    /**
+     * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
+     */
+    public static function get_guia_primer_tramo_por_lote(int $idLote): ?array
+    {
+        return self::get_guia_por_lote($idLote);
+    }
+
+    /**
+     * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
+     */
+    public static function get_guia_primer_tramo_por_recepcion(int $idRecepcionUnidad): ?array
+    {
+        return self::get_guia_por_recepcion($idRecepcionUnidad, 'Entrada')
+            ?? self::get_guia_por_recepcion($idRecepcionUnidad);
+    }
+
+    /**
      * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
      */
     public static function get_guia_de_la_recepcion(int $idRecepcionUnidad): ?array
     {
-        $row = DB::selectOne(
-            'SELECT ru.id AS id,
-                    g.guia_remitente AS guia_remitente,
-                    g.guia_transportista AS guia_transportista
-             FROM recepcion_unidad ru
-             INNER JOIN JSON_TABLE(
-                 COALESCE(ru.guias, JSON_ARRAY()),
-                 \'$[*]\' COLUMNS (
-                     idx FOR ORDINALITY,
-                     id_proveedor INT PATH \'$.id_proveedor\' NULL ON EMPTY,
-                     guia_remitente VARCHAR(64) PATH \'$.guia_remitente\' NULL ON EMPTY NULL ON ERROR,
-                     guia_transportista VARCHAR(64) PATH \'$.guia_transportista\' NULL ON EMPTY NULL ON ERROR
-                 )
-             ) g ON 1 = 1
-             WHERE ru.id = :id_recepcion
-             ORDER BY g.idx ASC
-             LIMIT 1',
-            ['id_recepcion' => $idRecepcionUnidad]
-        );
-
-        if (! $row) {
-            return null;
-        }
-
-        return [
-            'id' => (int) $row->id,
-            'guia_remitente' => $row->guia_remitente !== null ? (string) $row->guia_remitente : null,
-            'guia_transportista' => $row->guia_transportista !== null ? (string) $row->guia_transportista : null,
-            'sin_guia_transportista' => false,
-        ];
+        return self::get_guia_por_recepcion($idRecepcionUnidad);
     }
 
     /**
-     * Guía de segundo tramo del último despacho con guía de un lote.
-     *
      * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
      */
     public static function get_guia_segundo_tramo_por_lote(int $idLote): ?array
     {
-        $row = DB::selectOne(
-            'SELECT gst.id AS id,
-                    gst.guia_remitente AS guia_remitente,
-                    gst.guia_transportista AS guia_transportista,
-                    gst.sin_guia_transportista AS sin_guia_transportista
-             FROM distribucion_detalle ddt
-             INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
-             INNER JOIN guia_segundo_tramo gst ON gst.id_ditribucion = ddt.id_distribucion
-             WHERE dd.id_lote_mineral = :id_lote
-               AND gst.estado <> :estado_eliminado
-             ORDER BY gst.created_at DESC
-             LIMIT 1',
-            [
-                'id_lote' => $idLote,
-                'estado_eliminado' => EstadoBase::Eliminado->value,
-            ]
-        );
-
-        return $row ? self::map_guia($row) : null;
+        return self::get_guia_salida_por_lote($idLote);
     }
 
     /**
-     * Guía de segundo tramo de una distribución concreta (ticket de despacho).
-     *
      * @return array{id: int, guia_remitente: string|null, guia_transportista: string|null, sin_guia_transportista: bool}|null
      */
-    public static function get_guia_segundo_tramo_por_distribucion(int $idDistribucion): ?array
+    public static function get_guia_segundo_tramo_por_distribucion(int $idRecepcionUnidad): ?array
     {
-        $row = DB::selectOne(
-            'SELECT gst.id AS id,
-                    gst.guia_remitente AS guia_remitente,
-                    gst.guia_transportista AS guia_transportista,
-                    gst.sin_guia_transportista AS sin_guia_transportista
-             FROM guia_segundo_tramo gst
-             WHERE gst.id_ditribucion = :id_distribucion
-               AND gst.estado <> :estado_eliminado
-             ORDER BY gst.created_at DESC
-             LIMIT 1',
-            [
-                'id_distribucion' => $idDistribucion,
-                'estado_eliminado' => EstadoBase::Eliminado->value,
-            ]
-        );
-
-        return $row ? self::map_guia($row) : null;
+        return self::get_guia_por_recepcion($idRecepcionUnidad, 'Salida');
     }
 
     /**

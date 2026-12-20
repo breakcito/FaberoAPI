@@ -16,9 +16,9 @@ class AnticiposPlantaData
         $sql = '
         SELECT
             ap.id,
-            ap.id_planta,
-            pd.razon_social AS planta_razon_social,
-            pd.ruc AS planta_ruc,
+            ap.id_cliente AS id_planta,
+            cli.razon_social AS planta_razon_social,
+            cli.ruc AS planta_ruc,
             ap.id_empleado_registro,
             CONCAT(emp.nombre, " ", emp.apellido) AS empleado_registro_nombre,
             ap.codigo_comprobante,
@@ -29,8 +29,8 @@ class AnticiposPlantaData
             ap.estado,
             ap.created_at
         FROM
-            anticipo_planta ap
-        INNER JOIN planta_destino pd ON pd.id = ap.id_planta
+            anticipo_cliente ap
+        INNER JOIN cliente cli ON cli.id = ap.id_cliente
         INNER JOIN empleado emp ON emp.id = ap.id_empleado_registro
         WHERE 1 = 1
         ';
@@ -38,7 +38,7 @@ class AnticiposPlantaData
         $params = [];
 
         if (! empty($filters['id_planta'])) {
-            $sql .= ' AND ap.id_planta = :id_planta';
+            $sql .= ' AND ap.id_cliente = :id_planta';
             $params['id_planta'] = (int) $filters['id_planta'];
         }
 
@@ -82,9 +82,9 @@ class AnticiposPlantaData
         $sql = '
         SELECT
             ap.id,
-            ap.id_planta,
-            pd.razon_social AS planta_razon_social,
-            pd.ruc AS planta_ruc,
+            ap.id_cliente AS id_planta,
+            cli.razon_social AS planta_razon_social,
+            cli.ruc AS planta_ruc,
             ap.id_empleado_registro,
             CONCAT(emp.nombre, " ", emp.apellido) AS empleado_registro_nombre,
             ap.codigo_comprobante,
@@ -95,8 +95,8 @@ class AnticiposPlantaData
             ap.estado,
             ap.created_at
         FROM
-            anticipo_planta ap
-        INNER JOIN planta_destino pd ON pd.id = ap.id_planta
+            anticipo_cliente ap
+        INNER JOIN cliente cli ON cli.id = ap.id_cliente
         INNER JOIN empleado emp ON emp.id = ap.id_empleado_registro
         WHERE ap.id = :id
         LIMIT 1;
@@ -129,7 +129,7 @@ class AnticiposPlantaData
         $sql = '
             SELECT 
                 tap.id,
-                tap.id_anticipo_planta,
+                tap.id_anticipo_cliente AS id_anticipo_planta,
                 tap.id_comprobante_venta,
                 COALESCE(cv.codigo_comprobante, CONCAT("CV-", tap.id_comprobante_venta)) AS comprobante_codigo,
                 cv.fecha_emision AS comprobante_fecha_emision,
@@ -138,9 +138,9 @@ class AnticiposPlantaData
                 tap.log_cambios,
                 tap.estado,
                 tap.created_at
-            FROM transaccion_anticipo_planta tap
+            FROM transaccion_anticipo_cliente tap
             LEFT JOIN comprobante_venta cv ON cv.id = tap.id_comprobante_venta
-            WHERE tap.id_anticipo_planta = :id_anticipo
+            WHERE tap.id_anticipo_cliente = :id_anticipo
             ORDER BY tap.id DESC;
         ';
 

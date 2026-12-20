@@ -3,6 +3,7 @@
 namespace App\Modules\RecepcionMineral\Controllers;
 
 use App\Modules\RecepcionMineral\Services\RecepcionMineralService;
+use App\Services\CorreoService;
 use App\Shared\Enums\_Generic\CondicionIngreso;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
@@ -61,7 +62,7 @@ class RecepcionMineralController extends Controller
         }
 
         $request->validate([
-            'condicion_ingreso' => ['required', Rule::enum(CondicionIngreso::class)],
+            'condicion_ingreso' => ['nullable', Rule::enum(CondicionIngreso::class)],
             'id_empresa' => ['required', 'integer', 'exists:empresa,id'],
             'particionar' => 'nullable|boolean',
             'correlativo' => 'nullable|string|max:20',
@@ -119,29 +120,38 @@ class RecepcionMineralController extends Controller
      */
     public function registrar_peso_inicial(Request $request, int $loteId): JsonResponse
     {
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser && ! empty($authUser->id_empleado) ? (int) $authUser->id_empleado : null;
+
         $request->validate([
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
-            'id_zona_origen' => 'nullable|integer|exists:zona_origen,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
             'peso_inicial' => 'required|numeric|gt:0',
             'observaciones' => 'nullable|string',
             'observacion_peso_inicial' => 'nullable|string',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
         ]);
 
         $data = [
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'id_zona_origen' => $request->input('id_zona_origen'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
             'peso_inicial' => $request->input('peso_inicial'),
             'observaciones' => $request->input('observaciones', $request->input('observacion_peso_inicial')),
             'observacion_peso_inicial' => $request->input('observacion_peso_inicial'),
+            'guia_remitente' => $request->input('guia_remitente'),
+            'guia_transportista' => $request->input('guia_transportista'),
         ];
+        if ($request->exists('id_punto_origen')) {
+            $data['id_punto_origen'] = $request->input('id_punto_origen');
+        }
 
         $archivos = [];
         if ($request->hasFile('evidencias')) {
@@ -151,7 +161,7 @@ class RecepcionMineralController extends Controller
             }
         }
 
-        return response()->json(RecepcionMineralService::registrar_peso_inicial($loteId, $data, $archivos));
+        return response()->json(RecepcionMineralService::registrar_peso_inicial($loteId, $data, $archivos, $idEmpleado));
     }
 
     /**
@@ -159,6 +169,9 @@ class RecepcionMineralController extends Controller
      */
     public function registrar_peso_final(Request $request, int $loteId): JsonResponse
     {
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser && ! empty($authUser->id_empleado) ? (int) $authUser->id_empleado : null;
+
         $request->validate([
             'peso_final' => 'required|numeric|gt:0',
             'observaciones' => 'nullable|string',
@@ -167,12 +180,14 @@ class RecepcionMineralController extends Controller
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable|string',
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
-            'id_zona_origen' => 'nullable|integer|exists:zona_origen,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
             'peso_inicial' => 'nullable|numeric|gt:0',
             'observacion_peso_inicial' => 'nullable|string',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
             'id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
             'id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
             'id_tipo_vehiculo' => 'nullable|integer|exists:tipo_vehiculo,id',
@@ -185,17 +200,21 @@ class RecepcionMineralController extends Controller
             'observacion_peso_final' => $request->input('observacion_peso_final'),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'id_zona_origen' => $request->input('id_zona_origen'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
             'peso_inicial' => $request->input('peso_inicial'),
             'observacion_peso_inicial' => $request->input('observacion_peso_inicial'),
+            'guia_remitente' => $request->input('guia_remitente'),
+            'guia_transportista' => $request->input('guia_transportista'),
             'id_vehiculo' => $request->input('id_vehiculo'),
             'id_empresa_transporte' => $request->input('id_empresa_transporte'),
             'id_tipo_vehiculo' => $request->input('id_tipo_vehiculo'),
             'id_conductor' => $request->input('id_conductor'),
         ];
+        if ($request->exists('id_punto_origen')) {
+            $data['id_punto_origen'] = $request->input('id_punto_origen');
+        }
 
         $archivos = [];
         if ($request->hasFile('evidencias')) {
@@ -205,7 +224,7 @@ class RecepcionMineralController extends Controller
             }
         }
 
-        return response()->json(RecepcionMineralService::registrar_peso_final($loteId, $data, $archivos));
+        return response()->json(RecepcionMineralService::registrar_peso_final($loteId, $data, $archivos, $idEmpleado));
     }
 
     /**
@@ -244,7 +263,7 @@ class RecepcionMineralController extends Controller
 
         $request->validate([
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
-            'id_zona_origen' => 'nullable|integer|exists:zona_origen,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'required|string|max:100',
             'tipo_mineral' => 'required|string|max:100',
@@ -264,7 +283,6 @@ class RecepcionMineralController extends Controller
 
         $data = [
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'id_zona_origen' => $request->input('id_zona_origen'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
@@ -279,6 +297,9 @@ class RecepcionMineralController extends Controller
             'condicion_ingreso' => $request->input('condicion_ingreso'),
             'motivo' => $request->input('motivo'),
         ];
+        if ($request->exists('id_punto_origen')) {
+            $data['id_punto_origen'] = $request->input('id_punto_origen');
+        }
 
         $archivos = [];
         if ($request->hasFile('evidencias')) {
@@ -394,7 +415,7 @@ class RecepcionMineralController extends Controller
 
         $request->validate([
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
-            'id_zona_origen' => 'nullable|integer|exists:zona_origen,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
@@ -402,11 +423,13 @@ class RecepcionMineralController extends Controller
 
         $data = [
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'id_zona_origen' => $request->input('id_zona_origen'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
         ];
+        if ($request->exists('id_punto_origen')) {
+            $data['id_punto_origen'] = $request->input('id_punto_origen');
+        }
 
         return response()->json(RecepcionMineralService::actualizar_campos_no_peso(
             $idParticion,
@@ -431,7 +454,7 @@ class RecepcionMineralController extends Controller
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable',
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
-            'id_zona_origen' => 'nullable|integer|exists:zona_origen,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
@@ -443,12 +466,14 @@ class RecepcionMineralController extends Controller
             'peso_final' => $request->input('peso_final'),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'id_zona_origen' => $request->input('id_zona_origen'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
             'motivo' => $request->input('motivo'),
         ];
+        if ($request->exists('id_punto_origen')) {
+            $data['id_punto_origen'] = $request->input('id_punto_origen');
+        }
 
         $archivos = [];
         if ($request->hasFile('evidencias')) {
@@ -471,6 +496,9 @@ class RecepcionMineralController extends Controller
      */
     public function registrar_peso_inicial_particion(Request $request, int $idParticion): JsonResponse
     {
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser && ! empty($authUser->id_empleado) ? (int) $authUser->id_empleado : null;
+
         $request->validate([
             'peso_inicial' => 'required|numeric|gt:0',
             'observaciones' => 'nullable|string',
@@ -479,10 +507,12 @@ class RecepcionMineralController extends Controller
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable',
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
-            'id_zona_origen' => 'nullable|integer|exists:zona_origen,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
         ]);
 
         $pesoInicial = (float) $request->input('peso_inicial');
@@ -496,11 +526,15 @@ class RecepcionMineralController extends Controller
             'observacion_peso_inicial' => $request->input('observacion_peso_inicial'),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'id_zona_origen' => $request->input('id_zona_origen'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
+            'guia_remitente' => $request->input('guia_remitente'),
+            'guia_transportista' => $request->input('guia_transportista'),
         ];
+        if ($request->exists('id_punto_origen')) {
+            $data['id_punto_origen'] = $request->input('id_punto_origen');
+        }
 
         $archivos = [];
         if ($request->hasFile('evidencias')) {
@@ -514,6 +548,7 @@ class RecepcionMineralController extends Controller
             $idParticion,
             $data,
             $archivos,
+            $idEmpleado,
         ));
     }
 
@@ -522,6 +557,9 @@ class RecepcionMineralController extends Controller
      */
     public function registrar_peso_final_particion(Request $request, int $idParticion): JsonResponse
     {
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser && ! empty($authUser->id_empleado) ? (int) $authUser->id_empleado : null;
+
         $request->validate([
             'peso_final' => 'required|numeric|gt:0',
             'observaciones' => 'nullable|string',
@@ -530,10 +568,12 @@ class RecepcionMineralController extends Controller
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable',
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
-            'id_zona_origen' => 'nullable|integer|exists:zona_origen,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
         ]);
 
         $pesoFinal = (float) $request->input('peso_final');
@@ -547,11 +587,15 @@ class RecepcionMineralController extends Controller
             'observacion_peso_final' => $request->input('observacion_peso_final'),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'id_zona_origen' => $request->input('id_zona_origen'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
+            'guia_remitente' => $request->input('guia_remitente'),
+            'guia_transportista' => $request->input('guia_transportista'),
         ];
+        if ($request->exists('id_punto_origen')) {
+            $data['id_punto_origen'] = $request->input('id_punto_origen');
+        }
 
         $archivos = [];
         if ($request->hasFile('evidencias')) {
@@ -565,6 +609,7 @@ class RecepcionMineralController extends Controller
             $idParticion,
             $data,
             $archivos,
+            $idEmpleado,
         ));
     }
 
@@ -590,5 +635,152 @@ class RecepcionMineralController extends Controller
     public function get_ticket_balanza_particion(int $idParticion): JsonResponse
     {
         return response()->json(RecepcionMineralService::get_ticket_balanza_particion($idParticion));
+    }
+
+    /**
+     * Enviar resumen/ticket de balanza por correo electrónico (opcional con PDF adjunto).
+     */
+    public function enviar_ticket_correo(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'correo' => 'required|email|max:255',
+            'ticket' => 'nullable|string|max:100',
+            'lote' => 'nullable|string|max:100',
+            'proveedor' => 'nullable|string|max:255',
+            'placa' => 'nullable|string|max:50',
+            'peso_inicial' => 'nullable|numeric',
+            'peso_final' => 'nullable|numeric',
+            'peso_neto' => 'nullable|numeric',
+            'fecha' => 'nullable|string|max:50',
+            'mensaje' => 'nullable|string|max:1000',
+            'pdf' => 'nullable|file|mimes:pdf|max:10240',
+        ]);
+
+        $pdfPath = null;
+        $pdfName = null;
+        if ($request->hasFile('pdf')) {
+            $file = $request->file('pdf');
+            $pdfPath = $file->getRealPath() ?: null;
+            $pdfName = $file->getClientOriginalName();
+        }
+
+        $resultado = CorreoService::enviar_ticket_balanza(
+            (string) $validated['correo'],
+            [
+                'ticket' => $validated['ticket'] ?? null,
+                'lote' => $validated['lote'] ?? null,
+                'proveedor' => $validated['proveedor'] ?? null,
+                'placa' => $validated['placa'] ?? null,
+                'peso_inicial' => $validated['peso_inicial'] ?? null,
+                'peso_final' => $validated['peso_final'] ?? null,
+                'peso_neto' => $validated['peso_neto'] ?? null,
+                'fecha' => $validated['fecha'] ?? null,
+                'mensaje' => $validated['mensaje'] ?? null,
+            ],
+            $pdfPath,
+            $pdfName,
+        );
+
+        $status = ($resultado['success'] ?? false) ? 200 : 500;
+
+        return response()->json($resultado, $status);
+    }
+
+    /**
+     * Asignar o actualizar el tipo_ingreso de una unidad en balanza y, si es
+     * Despacho de Mineral, vincularla a un despacho disponible.
+     */
+    public function actualizar_tipo_ingreso(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'tipo_ingreso' => ['required', Rule::in(['Recepción de Mineral', 'Despacho de Mineral', 'Otros Servicios'])],
+            'id_despacho' => [
+                Rule::requiredIf(fn () => $request->input('tipo_ingreso') === 'Despacho de Mineral'),
+                'nullable',
+                'integer',
+                'exists:despacho,id',
+            ],
+        ]);
+
+        $idDespacho = isset($validated['id_despacho']) && $validated['id_despacho'] !== null
+            ? (int) $validated['id_despacho']
+            : null;
+
+        $result = RecepcionMineralService::actualizar_tipo_ingreso($id, (string) $validated['tipo_ingreso'], $idDespacho);
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
+     * Listar despachos disponibles (no anulados y no finalizados) con sus detalles.
+     */
+    public function get_despachos_disponibles(): JsonResponse
+    {
+        return response()->json(RecepcionMineralService::get_despachos_disponibles());
+    }
+
+    /**
+     * Agregar una carga (`distribucion_detalle`) de despacho a una unidad en balanza.
+     */
+    public function agregar_carga_despacho(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'id_despacho_detalle' => 'required|integer|exists:despacho_detalle,id',
+            'peso_tomado' => 'nullable|numeric|min:0',
+            'peso_tara' => 'nullable|numeric|gt:0',
+            'observaciones' => 'nullable|string|max:1000',
+        ]);
+
+        $result = RecepcionMineralService::agregar_carga_despacho(
+            $id,
+            (int) $validated['id_despacho_detalle'],
+            isset($validated['peso_tomado']) ? (float) $validated['peso_tomado'] : null,
+            isset($validated['peso_tara']) ? (float) $validated['peso_tara'] : null,
+            $validated['observaciones'] ?? null,
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
+     * Registrar y confirmar peso tara de una carga de despacho.
+     */
+    public function registrar_peso_tara_despacho(Request $request, int $idDetalle): JsonResponse
+    {
+        $validated = $request->validate([
+            'peso_tara' => 'required|numeric|gt:0',
+            'observaciones' => 'nullable|string|max:1000',
+        ]);
+
+        $result = RecepcionMineralService::registrar_peso_tara_despacho(
+            $idDetalle,
+            (float) $validated['peso_tara'],
+            array_key_exists('observaciones', $validated) ? $validated['observaciones'] : null,
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
+     * Registrar y confirmar peso bruto de una carga de despacho.
+     */
+    public function registrar_peso_bruto_despacho(Request $request, int $idDetalle): JsonResponse
+    {
+        $validated = $request->validate([
+            'peso_bruto' => 'required|numeric|gt:0',
+            'observaciones' => 'nullable|string|max:1000',
+        ]);
+
+        $result = RecepcionMineralService::registrar_peso_bruto_despacho(
+            $idDetalle,
+            (float) $validated['peso_bruto'],
+            array_key_exists('observaciones', $validated) ? $validated['observaciones'] : null,
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
     }
 }

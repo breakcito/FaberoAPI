@@ -72,19 +72,20 @@ class MuestreoData
             lm.particionado_desde_balanza,
             lm.id_recepcion_unidad,
             lm.id_proveedor_minero,
-            lm.id_zona_origen,
+            lm.id_punto_origen,
+            lm.fecha_muestreo,
             lm.created_at,
             ru.estado_pesaje AS unidad_estado_pesaje,
             ru.tipo_ingreso AS unidad_tipo_ingreso,
             ru.fecha_hora_ingreso,
             v.placa AS vehiculo_placa,
             pr.razon_social AS proveedor_razon_social,
-            zo.nombre AS zona_origen_nombre
+            pg.direccion AS punto_origen_direccion
         FROM lote_mineral lm
         LEFT JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
         LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
-        LEFT JOIN zona_origen zo ON zo.id = lm.id_zona_origen
+        LEFT JOIN punto_guia pg ON pg.id = lm.id_punto_origen
         WHERE lm.estado = :estado
           AND (lm.con_codigo_temporal = 1 OR lm.muestreo_confirmado = 0)
         ".$filtroFechas.' ORDER BY lm.created_at DESC';
@@ -114,6 +115,12 @@ class MuestreoData
             $lote->particionado_desde_balanza = (bool) $lote->particionado_desde_balanza;
             $lote->numero_correlativo = $lote->numero_correlativo !== null
                 ? (int) $lote->numero_correlativo
+                : null;
+            $lote->id_punto_origen = $lote->id_punto_origen !== null
+                ? (int) $lote->id_punto_origen
+                : null;
+            $lote->fecha_muestreo = $lote->fecha_muestreo !== null
+                ? (string) $lote->fecha_muestreo
                 : null;
             $lote->peso_inicial = $lote->peso_inicial !== null ? (float) $lote->peso_inicial : null;
             $lote->peso_final = $lote->peso_final !== null ? (float) $lote->peso_final : null;
@@ -238,5 +245,68 @@ class MuestreoData
             ->whereNotIn('id_lote_mineral', [$idLoteExcluir])
             ->where('estado', '!=', EstadoBase::Eliminado->value)
             ->exists();
+    }
+
+    /**
+     * Actualizar campos de un lote de mineral.
+     *
+     * @param  array<string, mixed>  $campos
+     */
+    public static function actualizar_lote(int $idLote, array $campos): void
+    {
+        DB::table('lote_mineral')
+            ->where('id', $idLote)
+            ->update($campos);
+    }
+
+    /**
+     * Actualizar el correlativo de una partición.
+     */
+    public static function actualizar_correlativo_particion(int $idParticion, string $correlativo): void
+    {
+        DB::table('particion_lote_mineral')
+            ->where('id', $idParticion)
+            ->update([
+                'correlativo' => $correlativo,
+            ]);
+    }
+
+    /**
+     * Marcar una partición específica como muestreada y sin código temporal.
+     */
+    public static function confirmar_particion(int $idParticion): void
+    {
+        DB::table('particion_lote_mineral')
+            ->where('id', $idParticion)
+            ->update([
+                'con_codigo_temporal' => false,
+                'muestreo_confirmado' => true,
+            ]);
+    }
+
+    /**
+     * Marcar todas las particiones activas de un lote como muestreadas.
+     */
+    public static function confirmar_todas_particiones(int $idLote): void
+    {
+        DB::table('particion_lote_mineral')
+            ->where('id_lote_mineral', $idLote)
+            ->where('estado', EstadoBase::Activo->value)
+            ->update([
+                'con_codigo_temporal' => false,
+                'muestreo_confirmado' => true,
+            ]);
+    }
+
+    /**
+     * Contar particiones activas de un lote aún pendientes de confirmación.
+     */
+    public static function contar_particiones_pendientes(int $idLote): int
+    {
+        return DB::table('particion_lote_mineral')
+            ->where('id_lote_mineral', $idLote)
+            ->where('estado', EstadoBase::Activo->value)
+            ->where('muestreo_confirmado', false)
+            ->count();
     }
 }

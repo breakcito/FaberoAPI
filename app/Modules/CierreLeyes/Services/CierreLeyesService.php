@@ -377,6 +377,38 @@ class CierreLeyesService
     }
 
     /**
+     * Actualizar la fecha de muestreo de un lote mineral desde Cierre de Leyes.
+     */
+    public static function actualizar_fecha_muestreo_lote(int $idLote, ?string $fechaMuestreo, int $idEmpleado): array
+    {
+        try {
+            $resultado = DB::transaction(
+                fn () => CierreLeyesData::actualizar_fecha_muestreo_lote(
+                    $idLote,
+                    $fechaMuestreo,
+                    $idEmpleado,
+                    'Actualización de fecha de muestreo desde Cierre de Leyes'
+                )
+            );
+
+            if ($resultado === null) {
+                return ApiResponse::error('Lote mineral no encontrado.');
+            }
+
+            $mensaje = $resultado['actualizado']
+                ? 'Fecha de muestreo actualizada correctamente'
+                : 'Sin cambios en la fecha de muestreo';
+
+            return ApiResponse::success([
+                'id' => $resultado['id'],
+                'fecha_muestreo' => $resultado['fecha_muestreo'],
+            ], $mensaje);
+        } catch (\Throwable $e) {
+            return ApiResponse::error('Error al actualizar la fecha de muestreo: '.$e->getMessage());
+        }
+    }
+
+    /**
      * Muestras externas
      */
     public static function get_muestras_externas(): array

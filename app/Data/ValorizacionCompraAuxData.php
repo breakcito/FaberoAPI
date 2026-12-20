@@ -12,10 +12,16 @@ use Illuminate\Support\Facades\DB;
 class ValorizacionCompraAuxData
 {
     /**
-     * Obtener listado de proveedores que poseen lotes comercializables con guías y no valorizados
+     * Obtener listado de proveedores que poseen lotes elegibles para valorización
+     * (validados, no valorizados, con valor comercial definido y guías activas completas).
      */
     public static function get_proveedores_con_lotes(): array
     {
+        $estadoEliminado = EstadoBase::Eliminado->value;
+        $estadoActivo = EstadoBase::Activo->value;
+        $estadoPropuesta = EstadoValorizacionCompra::Propuesta->value;
+        $estadoAprobado = EstadoValorizacionCompra::Aprobado->value;
+
         $sql = '
             SELECT DISTINCT
                 p.id,
@@ -30,48 +36,67 @@ class ValorizacionCompraAuxData
                 p.correo,
                 p.estado
             FROM proveedor p
-            INNER JOIN (
-                SELECT lg.id AS id_lote_guia, lm.con_valor_comercial, COALESCE(gpt.id_proveedor, lm.id_proveedor_minero) AS id_proveedor
-                FROM lote_guia lg
-                INNER JOIN lote_mineral lm ON lm.id = COALESCE(
-                    lg.id_lote_mineral,
-                    (SELECT id_lote_mineral FROM particion_lote_mineral WHERE id = lg.id_particion_lote_mineral)
-                ) AND (lm.estado IS NULL OR lm.estado <> :estado_lote_no_eliminado)
-                LEFT JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
-                WHERE lm.esta_validado = 1
-                  -- Si el lote tiene particiones activas, TODAS deben estar validadas.
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM particion_lote_mineral plm_check
-                      WHERE plm_check.id_lote_mineral = lm.id
-                        AND plm_check.estado = \'Activo\'
-                        AND plm_check.esta_validado = 0
-                  )
-                  -- La guia asociada (si existe) NO debe estar anulada.
-                  AND (
-                      lg.id_guia_primer_tramo IS NULL
-                      OR COALESCE(gpt.estado, \'Activo\') <> \'Anulado\'
-                  )
-                  -- Si lote_guia es a nivel de particion, esa particion debe estar validada y activa.
-                  AND (
-                      lg.id_particion_lote_mineral IS NULL
-                      OR EXISTS (
+            INNER JOIN lote_mineral lm ON lm.id_proveedor_minero = p.id
+            WHERE (lm.estado IS NULL OR lm.estado <> :estado_eliminado)
+              AND lm.esta_validado = 1
+              AND COALESCE(lm.esta_valorizado, 0) = 0
+              AND lm.con_valor_comercial IS NOT NULL
+              AND COALESCE(lm.peso_neto, 0) > 0
+              AND (
+                  (
+                      COALESCE(lm.tiene_particion, 0) = 0
+                      AND EXISTS (
                           SELECT 1
-                          FROM particion_lote_mineral plm
-                          WHERE plm.id = lg.id_particion_lote_mineral
-                            AND plm.estado = \'Activo\'
-                            AND plm.esta_validado = 1
+                          FROM lote_guia lg
+                          INNER JOIN guia g ON g.id = lg.id_guia
+                          WHERE lg.id_lote_mineral = lm.id
+                            AND g.estado = :estado_guia_directa
                       )
                   )
-                  -- Excluir el lote completo si ya tiene AMBOS elementos (Oro y Plata) valorizados.
-                  AND NOT (lm.esta_valorizado_oro = 1 AND lm.esta_valorizado_plata = 1)
-                  -- Debe contar con peso neto registrado.
-                  AND COALESCE(lm.peso_neto, 0) > 0
-            ) t ON t.id_proveedor = p.id
+                  OR
+                  (
+                      COALESCE(lm.tiene_particion, 0) = 1
+                      AND COALESCE(lm.particion_finalizada, 0) = 1
+                      AND EXISTS (
+                          SELECT 1
+                          FROM particion_lote_mineral plm_any
+                          WHERE plm_any.id_lote_mineral = lm.id
+                            AND plm_any.estado = :estado_part_existe
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM particion_lote_mineral plm_sin_guia
+                          WHERE plm_sin_guia.id_lote_mineral = lm.id
+                            AND plm_sin_guia.estado = :estado_part_check
+                            AND NOT EXISTS (
+                                SELECT 1
+                                FROM lote_guia lg_p
+                                INNER JOIN guia g_p ON g_p.id = lg_p.id_guia
+                                WHERE lg_p.id_particion_lote_mineral = plm_sin_guia.id
+                                  AND g_p.estado = :estado_guia_part
+                            )
+                      )
+                  )
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM valorizacion_compramineral_detalle vcd_ex
+                  INNER JOIN valorizacion_compra vc_ex ON vc_ex.id = vcd_ex.id_valorizacion_compra
+                  WHERE vcd_ex.id_lote_mineral = lm.id
+                    AND vc_ex.estado IN (:estado_vc_propuesta, :estado_vc_aprobado)
+              )
             ORDER BY p.razon_social ASC;
         ';
 
-        return DB::select($sql, ['estado_lote_no_eliminado' => EstadoBase::Eliminado->value]);
+        return DB::select($sql, [
+            'estado_eliminado' => $estadoEliminado,
+            'estado_guia_directa' => $estadoActivo,
+            'estado_part_existe' => $estadoActivo,
+            'estado_part_check' => $estadoActivo,
+            'estado_guia_part' => $estadoActivo,
+            'estado_vc_propuesta' => $estadoPropuesta,
+            'estado_vc_aprobado' => $estadoAprobado,
+        ]);
     }
 
     /**
@@ -80,7 +105,7 @@ class ValorizacionCompraAuxData
     public static function get_concesiones_proveedor(int $idProveedor): array
     {
         $sql = "
-            SELECT 
+            SELECT
                 c.id,
                 c.nombre,
                 c.codigo_reinfo,
@@ -112,7 +137,7 @@ class ValorizacionCompraAuxData
     public static function get_cuentas_bancarias_proveedor(int $idProveedor): array
     {
         $sql = '
-            SELECT 
+            SELECT
                 cb.id,
                 cb.id_proveedor,
                 cb.id_banco,
@@ -142,7 +167,7 @@ class ValorizacionCompraAuxData
     public static function get_anticipos_proveedor(int $idProveedor): array
     {
         $sql = '
-            SELECT 
+            SELECT
                 a.id,
                 a.id_proveedor_minero,
                 a.serie_factura,
@@ -173,176 +198,158 @@ class ValorizacionCompraAuxData
     }
 
     /**
-     * Obtener lotes disponibles con sus análisis y condiciones comerciales por ley
+     * Obtener lotes disponibles con sus análisis y condiciones comerciales por ley.
+     *
+     * Reglas de elegibilidad:
+     * - esta_validado = 1
+     * - esta_valorizado = 0 (salvo lotes ya pertenecientes a la valorización en edición)
+     * - con_valor_comercial IS NOT NULL
+     * - (estado IS NULL OR estado <> 'Eliminado')
+     * - Si tiene_particion = 1: particion_finalizada = 1 y TODAS sus particiones activas
+     *   tienen guía activa en lote_guia + guia.
+     * - Si tiene_particion = 0: el lote tiene guía activa en lote_guia + guia.
+     * - Un lote se valoriza completo (NO Oro y Plata en distintas valorizaciones).
      */
     public static function get_lotes_disponibles_valorizacion(int $idProveedor, ?int $idValorizacionEdicion = null): array
     {
-        $filtroExcluirEdicionOro = '';
-        $filtroExcluirEdicionPlata = '';
+        $estadoEliminado = EstadoBase::Eliminado->value;
+        $estadoActivo = EstadoBase::Activo->value;
+        $estadoPropuesta = EstadoValorizacionCompra::Propuesta->value;
+        $estadoAprobado = EstadoValorizacionCompra::Aprobado->value;
 
-        if ($idValorizacionEdicion) {
+        $params = [
+            'id_proveedor' => $idProveedor,
+            'estado_eliminado' => $estadoEliminado,
+            'estado_guia_directa' => $estadoActivo,
+            'estado_part_existe' => $estadoActivo,
+            'estado_part_check' => $estadoActivo,
+            'estado_guia_part' => $estadoActivo,
+            'estado_vc_propuesta' => $estadoPropuesta,
+            'estado_vc_aprobado' => $estadoAprobado,
+        ];
+
+        $filtroExcluirEdicion = '';
+        $filtroEstaValorizado = 'AND COALESCE(lm.esta_valorizado, 0) = 0';
+        $filtroEnOtraValorizacion = '
+            AND NOT EXISTS (
+                SELECT 1
+                FROM valorizacion_compramineral_detalle vcd_ex
+                INNER JOIN valorizacion_compra vc_ex ON vc_ex.id = vcd_ex.id_valorizacion_compra
+                WHERE vcd_ex.id_lote_mineral = lm.id
+                  AND vc_ex.estado IN (:estado_vc_propuesta, :estado_vc_aprobado)
+            )
+        ';
+
+        if ($idValorizacionEdicion !== null && $idValorizacionEdicion > 0) {
             $uuidGrupoEdicion = DB::table('valorizacion_compra')
                 ->where('id', $idValorizacionEdicion)
                 ->value('uuid_grupo');
 
+            $params['id_val_edicion'] = $idValorizacionEdicion;
+
             if (! empty($uuidGrupoEdicion) && is_string($uuidGrupoEdicion)) {
-                $uuidSafe = preg_replace('/[^a-zA-Z0-9\-_]/', '', $uuidGrupoEdicion);
-                $filtroExcluirEdicionOro = "AND vc_o.id <> {$idValorizacionEdicion} AND (vc_o.uuid_grupo IS NULL OR vc_o.uuid_grupo <> '{$uuidSafe}')";
-                $filtroExcluirEdicionPlata = "AND vc_p.id <> {$idValorizacionEdicion} AND (vc_p.uuid_grupo IS NULL OR vc_p.uuid_grupo <> '{$uuidSafe}')";
+                $params['uuid_grupo_edicion'] = $uuidGrupoEdicion;
+                $filtroExcluirEdicion = 'AND vc_ex.id <> :id_val_edicion AND (vc_ex.uuid_grupo IS NULL OR vc_ex.uuid_grupo <> :uuid_grupo_edicion)';
             } else {
-                $filtroExcluirEdicionOro = "AND vc_o.id <> {$idValorizacionEdicion}";
-                $filtroExcluirEdicionPlata = "AND vc_p.id <> {$idValorizacionEdicion}";
+                $filtroExcluirEdicion = 'AND vc_ex.id <> :id_val_edicion';
             }
+
+            $params['id_val_propia'] = $idValorizacionEdicion;
+            $filtroEstaValorizado = '
+                AND (
+                    COALESCE(lm.esta_valorizado, 0) = 0
+                    OR EXISTS (
+                        SELECT 1
+                        FROM valorizacion_compramineral_detalle vcd_propia
+                        WHERE vcd_propia.id_valorizacion_compra = :id_val_propia
+                          AND vcd_propia.id_lote_mineral = lm.id
+                    )
+                )
+            ';
+
+            $filtroEnOtraValorizacion = '
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM valorizacion_compramineral_detalle vcd_ex
+                    INNER JOIN valorizacion_compra vc_ex ON vc_ex.id = vcd_ex.id_valorizacion_compra
+                    WHERE vcd_ex.id_lote_mineral = lm.id
+                      AND vc_ex.estado IN (:estado_vc_propuesta, :estado_vc_aprobado)
+                      '.$filtroExcluirEdicion.'
+                )
+            ';
         }
 
         $sql = '
             SELECT
-                id_lote_guia,
-                id_lote_mineral,
-                con_valor_comercial,
-                numero_correlativo,
-                correlativo_lote,
-                grr,
-                grt,
-                fecha_en_planta,
-                tmh,
-                ley_humedad,
-                tms,
-                ley_oro,
-                ley_plata,
-                es_valorizado_oro,
-                es_valorizado_plata
-            FROM (
-                SELECT
-                    lg.id AS id_lote_guia,
-                    lm.id AS id_lote_mineral,
-                    lm.con_valor_comercial AS con_valor_comercial,
-                    lm.numero_correlativo AS numero_correlativo,
-                    lm.correlativo AS correlativo_lote,
-                    gpt.guia_remitente AS grr,
-                    CASE WHEN gpt.sin_guia_transportista = 1 OR gpt.guia_transportista IS NULL OR gpt.guia_transportista = \'\' THEN NULL ELSE gpt.guia_transportista END AS grt,
-                    gpt.fecha_en_planta,
-                    COALESCE(lm.peso_neto, 0) AS tmh,
-                    COALESCE(lm.ley_humedad, 0) AS ley_humedad,
-                    COALESCE(lm.peso_neto, 0) * (1 - (COALESCE(lm.ley_humedad, 0) / 100)) AS tms,
-                    COALESCE(lm.ley_oro, 0) AS ley_oro,
-                    COALESCE(lm.ley_plata, 0) AS ley_plata,
-                    CASE WHEN EXISTS (
-                        SELECT 1
-                        FROM valorizacion_compramineral_detalle vcd_o
-                        INNER JOIN valorizacion_compra vc_o ON vc_o.id = vcd_o.id_valorizacion_compra
-                        INNER JOIN lote_guia lg_o ON lg_o.id = vcd_o.id_lote_guia
-                        LEFT JOIN particion_lote_mineral plm_o ON plm_o.id = lg_o.id_particion_lote_mineral
-                        WHERE COALESCE(lg_o.id_lote_mineral, plm_o.id_lote_mineral) = lm.id
-                          AND vcd_o.elemento_quimico = \'Oro\'
-                          AND vc_o.estado IN (\'Propuesta\', \'Aprobado\')
-                          '.$filtroExcluirEdicionOro.'
-                    ) OR (COALESCE(lm.esta_valorizado_oro, 0) = 1 '.($idValorizacionEdicion ? 'AND 1 = 0' : '').') THEN 1 ELSE 0 END AS es_valorizado_oro,
-                    CASE WHEN EXISTS (
-                        SELECT 1
-                        FROM valorizacion_compramineral_detalle vcd_p
-                        INNER JOIN valorizacion_compra vc_p ON vc_p.id = vcd_p.id_valorizacion_compra
-                        INNER JOIN lote_guia lg_p ON lg_p.id = vcd_p.id_lote_guia
-                        LEFT JOIN particion_lote_mineral plm_p ON plm_p.id = lg_p.id_particion_lote_mineral
-                        WHERE COALESCE(lg_p.id_lote_mineral, plm_p.id_lote_mineral) = lm.id
-                          AND vcd_p.elemento_quimico = \'Plata\'
-                          AND vc_p.estado IN (\'Propuesta\', \'Aprobado\')
-                          '.$filtroExcluirEdicionPlata.'
-                    ) OR (COALESCE(lm.esta_valorizado_plata, 0) = 1 '.($idValorizacionEdicion ? 'AND 1 = 0' : '').') THEN 1 ELSE 0 END AS es_valorizado_plata,
-                    ROW_NUMBER() OVER (PARTITION BY lm.id ORDER BY lg.id ASC) AS rn
-                FROM lote_guia lg
-                INNER JOIN lote_mineral lm ON lm.id = COALESCE(
-                    lg.id_lote_mineral,
-                    (SELECT id_lote_mineral FROM particion_lote_mineral WHERE id = lg.id_particion_lote_mineral)
-                ) AND (lm.estado IS NULL OR lm.estado <> :estado_lote_no_eliminado)
-                LEFT JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
-                WHERE COALESCE(gpt.id_proveedor, lm.id_proveedor_minero) = :id_proveedor
-                  AND COALESCE(lm.peso_neto, 0) > 0
-                  -- El lote debe tener DEFINIDO si tiene o no valor comercial.
-                  -- Un lote sin clasificar no puede valorizarse: debe definirse
-                  -- en el modulo de Cierre de Leyes ("Definir Valor Comercial").
-                  AND lm.con_valor_comercial IS NOT NULL
-                  -- El lote padre debe estar validado.
-                  AND lm.esta_validado = 1
-                  -- Si el lote tiene particiones activas, TODAS deben estar validadas.
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM particion_lote_mineral plm_check
-                      WHERE plm_check.id_lote_mineral = lm.id
-                        AND plm_check.estado = \'Activo\'
-                        AND plm_check.esta_validado = 0
-                  )
-                  -- La guia asociada (si existe) NO debe estar anulada.
-                  AND (
-                      lg.id_guia_primer_tramo IS NULL
-                      OR COALESCE(gpt.estado, \'Activo\') <> \'Anulado\'
-                  )
-                  -- La fila de lote_guia debe cumplir su propia condicion segun el nivel:
-                  -- a nivel de lote: ninguna extra. a nivel de particion: la particion
-                  -- debe existir, estar activa y validada.
-                  AND (
-                      lg.id_particion_lote_mineral IS NULL
-                      OR EXISTS (
+                lm.id AS id_lote_mineral,
+                lm.con_valor_comercial,
+                lm.tiene_particion,
+                lm.numero_correlativo,
+                lm.correlativo AS correlativo_lote,
+                lm.created_at,
+                lm.fecha_muestreo,
+                COALESCE(lm.peso_neto, 0) AS tmh,
+                COALESCE(lm.ley_humedad, 0) AS ley_humedad,
+                COALESCE(lm.ley_oro, 0) AS ley_oro,
+                COALESCE(lm.ley_plata, 0) AS ley_plata,
+                COALESCE(lm.ley_recuperacion, 0) AS ley_recuperacion,
+                COALESCE(lm.esta_valorizado, 0) AS esta_valorizado
+            FROM lote_mineral lm
+            WHERE lm.id_proveedor_minero = :id_proveedor
+              AND (lm.estado IS NULL OR lm.estado <> :estado_eliminado)
+              AND lm.esta_validado = 1
+              AND lm.con_valor_comercial IS NOT NULL
+              AND COALESCE(lm.peso_neto, 0) > 0
+              '.$filtroEstaValorizado.'
+              AND (
+                  (
+                      COALESCE(lm.tiene_particion, 0) = 0
+                      AND EXISTS (
                           SELECT 1
-                          FROM particion_lote_mineral plm
-                          WHERE plm.id = lg.id_particion_lote_mineral
-                            AND plm.estado = \'Activo\'
-                            AND plm.esta_validado = 1
+                          FROM lote_guia lg
+                          INNER JOIN guia g ON g.id = lg.id_guia
+                          WHERE lg.id_lote_mineral = lm.id
+                            AND g.estado = :estado_guia_directa
                       )
                   )
-                  AND (
-                      lm.tiene_particion = 0
-                      OR COALESCE(
-                          (
-                              SELECT SUM(plm.peso_neto)
-                              FROM particion_lote_mineral plm
-                              WHERE plm.id_lote_mineral = lm.id
-                                AND plm.peso_neto > 0
-                          ),
-                          0
-                      ) = COALESCE(lm.peso_neto, 0)
-                  )
-                  -- Excluir solo si ya esta valorizado para AMBOS elementos en otra propuesta o valorizacion activa
-                  AND NOT (
-                      (
-                          EXISTS (
-                              SELECT 1
-                              FROM valorizacion_compramineral_detalle vcd_o
-                              INNER JOIN valorizacion_compra vc_o ON vc_o.id = vcd_o.id_valorizacion_compra
-                              INNER JOIN lote_guia lg_o ON lg_o.id = vcd_o.id_lote_guia
-                              LEFT JOIN particion_lote_mineral plm_o ON plm_o.id = lg_o.id_particion_lote_mineral
-                              WHERE COALESCE(lg_o.id_lote_mineral, plm_o.id_lote_mineral) = lm.id
-                                AND vcd_o.elemento_quimico = \'Oro\'
-                                AND vc_o.estado IN (\'Propuesta\', \'Aprobado\')
-                                '.$filtroExcluirEdicionOro.'
-                          )
-                          OR (COALESCE(lm.esta_valorizado_oro, 0) = 1 '.($idValorizacionEdicion ? 'AND 1 = 0' : '').')
+                  OR
+                  (
+                      COALESCE(lm.tiene_particion, 0) = 1
+                      AND COALESCE(lm.particion_finalizada, 0) = 1
+                      AND EXISTS (
+                          SELECT 1
+                          FROM particion_lote_mineral plm_any
+                          WHERE plm_any.id_lote_mineral = lm.id
+                            AND plm_any.estado = :estado_part_existe
                       )
-                      AND
-                      (
-                          EXISTS (
-                              SELECT 1
-                              FROM valorizacion_compramineral_detalle vcd_p
-                              INNER JOIN valorizacion_compra vc_p ON vc_p.id = vcd_p.id_valorizacion_compra
-                              INNER JOIN lote_guia lg_p ON lg_p.id = vcd_p.id_lote_guia
-                              LEFT JOIN particion_lote_mineral plm_p ON plm_p.id = lg_p.id_particion_lote_mineral
-                              WHERE COALESCE(lg_p.id_lote_mineral, plm_p.id_lote_mineral) = lm.id
-                                AND vcd_p.elemento_quimico = \'Plata\'
-                                AND vc_p.estado IN (\'Propuesta\', \'Aprobado\')
-                                '.$filtroExcluirEdicionPlata.'
-                          )
-                          OR (COALESCE(lm.esta_valorizado_plata, 0) = 1 '.($idValorizacionEdicion ? 'AND 1 = 0' : '').')
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM particion_lote_mineral plm_sin_guia
+                          WHERE plm_sin_guia.id_lote_mineral = lm.id
+                            AND plm_sin_guia.estado = :estado_part_check
+                            AND NOT EXISTS (
+                                SELECT 1
+                                FROM lote_guia lg_p
+                                INNER JOIN guia g_p ON g_p.id = lg_p.id_guia
+                                WHERE lg_p.id_particion_lote_mineral = plm_sin_guia.id
+                                  AND g_p.estado = :estado_guia_part
+                            )
                       )
                   )
-            ) ranked
-            WHERE ranked.rn = 1
-            ORDER BY ranked.fecha_en_planta ASC, ranked.numero_correlativo ASC;
+              )
+              '.$filtroEnOtraValorizacion.'
+            ORDER BY lm.created_at ASC, lm.numero_correlativo ASC;
         ';
 
-        $lotes = DB::select($sql, [
-            'id_proveedor' => $idProveedor,
-            'estado_lote_no_eliminado' => EstadoBase::Eliminado->value,
-        ]);
+        $lotes = DB::select($sql, $params);
+
+        if (empty($lotes)) {
+            return [];
+        }
+
+        // Batch-load active guia info for all returned lots
+        $loteIds = array_map(static fn ($l) => (int) $l->id_lote_mineral, $lotes);
+        $guiasMap = self::get_guias_resumen_por_lotes($loteIds);
 
         // Cargar condiciones comerciales del proveedor (Oro y Plata)
         $condiciones = CondicionComercialProveedor::query()
@@ -350,7 +357,37 @@ class ValorizacionCompraAuxData
             ->where('estado', EstadoBase::Activo->value)
             ->get();
 
+        $condicionesArr = $condiciones->map(static function ($c) {
+            return [
+                'id' => (int) $c->id,
+                'elemento_quimico' => $c->elemento_quimico instanceof ElementoQuimicoValorizacion
+                    ? $c->elemento_quimico->value
+                    : (string) $c->elemento_quimico,
+                'ley_inicio' => (float) $c->ley_inicio,
+                'ley_fin' => (float) $c->ley_fin,
+                'recuperacion' => (float) $c->recuperacion,
+                'maquila' => (float) $c->maquila,
+                'consumo' => (float) $c->consumo,
+                'riesgo_comercial' => (float) ($c->riesgo_comercial ?? 0),
+            ];
+        })->values()->all();
+
         foreach ($lotes as $lote) {
+            $idLote = (int) $lote->id_lote_mineral;
+            $guiaInfo = $guiasMap[$idLote] ?? [
+                'grr' => '',
+                'grt' => '',
+                'fecha_en_planta' => null,
+            ];
+
+            $lote->id_lote_mineral = $idLote;
+            $lote->grr = $guiaInfo['grr'];
+            $lote->grt = $guiaInfo['grt'];
+            $lote->fecha_en_planta = $guiaInfo['fecha_en_planta'];
+            $lote->created_at = $lote->created_at ? substr((string) $lote->created_at, 0, 10) : null;
+            $lote->fecha_muestreo = $lote->fecha_muestreo ? substr((string) $lote->fecha_muestreo, 0, 10) : null;
+            $lote->tiene_particion = (bool) $lote->tiene_particion;
+
             $grupos = DB::select('
                 SELECT
                     ga.id,
@@ -385,7 +422,7 @@ class ValorizacionCompraAuxData
                 FROM grupo_analisis ga
                 WHERE ga.id_lote_mineral = :id_lote_mineral
                 ORDER BY ga.id DESC
-            ', ['id_lote_mineral' => $lote->id_lote_mineral]);
+            ', ['id_lote_mineral' => $idLote]);
 
             foreach ($grupos as $g) {
                 $g->id = (int) $g->id;
@@ -399,7 +436,7 @@ class ValorizacionCompraAuxData
                 $g->tiene_propuesta_oro = ! empty($g->estado_valorizacion_oro) || (bool) $g->tiene_propuesta_oro;
                 $g->tiene_propuesta_plata = ! empty($g->estado_valorizacion_plata) || (bool) $g->tiene_propuesta_plata;
 
-                if ($g->ley_oro_cierre <= 0 || $g->ley_plata_cierre <= 0 || $g->ley_humedad_cierre <= 0) {
+                if ($g->ley_oro_cierre <= 0 || $g->ley_plata_cierre <= 0 || $g->ley_humedad_cierre <= 0 || $g->ley_recuperacion_cierre <= 0) {
                     $promedios = DB::select('
                         SELECT
                             AVG(CASE WHEN ley_oro_confirmada = 1 AND ley_oro > 0 THEN ley_oro ELSE NULL END) as prom_oro,
@@ -435,16 +472,15 @@ class ValorizacionCompraAuxData
             $lote->ley_oro = $primerGrupo ? (float) $primerGrupo->ley_oro_cierre : (float) ($lote->ley_oro ?? 0.0);
             $lote->ley_plata = $primerGrupo ? (float) $primerGrupo->ley_plata_cierre : (float) ($lote->ley_plata ?? 0.0);
             $lote->ley_humedad = $primerGrupo ? (float) $primerGrupo->ley_humedad_cierre : (float) ($lote->ley_humedad ?? 0.0);
-            $lote->ley_recuperacion = $primerGrupo ? (float) $primerGrupo->ley_recuperacion_cierre : 0.0;
+            $lote->ley_recuperacion = $primerGrupo ? (float) $primerGrupo->ley_recuperacion_cierre : (float) ($lote->ley_recuperacion ?? 0.0);
 
             $lote->tmh = (float) $lote->tmh;
             $lote->tms = round($lote->tmh * (1 - ($lote->ley_humedad / 100)), 4);
-            $lote->es_valorizado_oro = (bool) $lote->es_valorizado_oro;
-            $lote->es_valorizado_plata = (bool) $lote->es_valorizado_plata;
+            $lote->esta_valorizado = (bool) $lote->esta_valorizado;
             $lote->con_valor_comercial = (bool) $lote->con_valor_comercial;
 
             // Buscar condición comercial para Oro
-            $condOro = $condiciones->first(function ($c) use ($lote) {
+            $condOro = $condiciones->first(static function ($c) use ($lote) {
                 if ($c->elemento_quimico !== ElementoQuimicoValorizacion::Oro) {
                     return false;
                 }
@@ -462,7 +498,7 @@ class ValorizacionCompraAuxData
             ] : null;
 
             // Buscar condición comercial para Plata
-            $condPlata = $condiciones->first(function ($c) use ($lote) {
+            $condPlata = $condiciones->first(static function ($c) use ($lote) {
                 if ($c->elemento_quimico !== ElementoQuimicoValorizacion::Plata) {
                     return false;
                 }
@@ -479,29 +515,79 @@ class ValorizacionCompraAuxData
                 'consumo' => (float) $condPlata->consumo,
             ] : null;
 
-            $lote->condiciones_comerciales = $condiciones->map(function ($c) {
-                return [
-                    'id' => (int) $c->id,
-                    'elemento_quimico' => $c->elemento_quimico instanceof ElementoQuimicoValorizacion ? $c->elemento_quimico->value : (string) $c->elemento_quimico,
-                    'ley_inicio' => (float) $c->ley_inicio,
-                    'ley_fin' => (float) $c->ley_fin,
-                    'recuperacion' => (float) $c->recuperacion,
-                    'maquila' => (float) $c->maquila,
-                    'consumo' => (float) $c->consumo,
-                    'riesgo_comercial' => (float) ($c->riesgo_comercial ?? 0),
-                ];
-            })->values()->all();
+            $lote->condiciones_comerciales = $condicionesArr;
         }
 
         return $lotes;
     }
 
     /**
+     * Obtener resumen de guías activas (GRR, GRT, fecha en planta) agrupado por id_lote_mineral.
+     *
+     * @param  int[]  $loteIds
+     * @return array<int, array{grr: string, grt: string, fecha_en_planta: string|null}>
+     */
+    private static function get_guias_resumen_por_lotes(array $loteIds): array
+    {
+        if (empty($loteIds)) {
+            return [];
+        }
+
+        $estadoActivo = EstadoBase::Activo->value;
+        $rows = DB::table('lote_guia as lg')
+            ->join('guia as g', 'g.id', '=', 'lg.id_guia')
+            ->leftJoin('particion_lote_mineral as plm', 'plm.id', '=', 'lg.id_particion_lote_mineral')
+            ->where('g.estado', $estadoActivo)
+            ->where(function ($q) use ($loteIds) {
+                $q->whereIn('lg.id_lote_mineral', $loteIds)
+                    ->orWhereIn('plm.id_lote_mineral', $loteIds);
+            })
+            ->selectRaw('COALESCE(lg.id_lote_mineral, plm.id_lote_mineral) as id_lote_resuelto')
+            ->addSelect([
+                'g.guia_remitente',
+                'g.guia_transportista',
+                'g.sin_guia_transportista',
+                'g.fecha_en_planta',
+            ])
+            ->orderBy('lg.id', 'asc')
+            ->get();
+
+        $grouped = [];
+        foreach ($rows as $row) {
+            $idLote = (int) $row->id_lote_resuelto;
+            if (! isset($grouped[$idLote])) {
+                $grouped[$idLote] = [
+                    'grr' => [],
+                    'grt' => [],
+                    'fecha_en_planta' => null,
+                ];
+            }
+            if (! empty($row->guia_remitente)) {
+                $grouped[$idLote]['grr'][] = trim((string) $row->guia_remitente);
+            }
+            if (! $row->sin_guia_transportista && ! empty($row->guia_transportista)) {
+                $grouped[$idLote]['grt'][] = trim((string) $row->guia_transportista);
+            }
+            if ($grouped[$idLote]['fecha_en_planta'] === null && ! empty($row->fecha_en_planta)) {
+                $grouped[$idLote]['fecha_en_planta'] = substr((string) $row->fecha_en_planta, 0, 10);
+            }
+        }
+
+        $result = [];
+        foreach ($grouped as $idLote => $info) {
+            $result[$idLote] = [
+                'grr' => implode(', ', array_unique($info['grr'])),
+                'grt' => implode(', ', array_unique($info['grt'])),
+                'fecha_en_planta' => $info['fecha_en_planta'],
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
      * Obtener valorizaciones aprobadas de un proveedor (sin comprobante de compra aún)
      * para usarlas en el formulario de registro de comprobantes.
-     *
-     * NOTA: Cada placeholder aparece una sola vez con nombre único para evitar
-     * el error HY093 de PDO cuando un named param se reutiliza en subqueries.
      *
      * @return array<int,object>
      */

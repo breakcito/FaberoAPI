@@ -4,10 +4,10 @@ namespace App\Modules\ProgramacionDespachos\Services;
 
 use App\Modules\ProgramacionDespachos\Data\GuiaSegundoTramoData;
 use App\Shared\Enums\_Generic\EstadoBase;
+use App\Shared\Enums\_Generic\EstadoGuiaPrimerTramo;
 use App\Shared\Enums\_Generic\TipoRemitente;
 use App\Shared\Helpers\ArchivoHelper;
 use App\Shared\Responses\ApiResponse;
-use App\Shared\Responses\_Generic\RES_CambiosLog;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -34,28 +34,23 @@ class GuiaSegundoTramoService
      * Construye el JSON `documentos` a partir de archivos subidos + previos.
      *
      * @param  array{guia_remitente: ?UploadedFile, guia_transportista: ?UploadedFile}  $archivos
-     * @param  array{guia_remitente?: ?array, guia_transportista?: ?array}  $previos
-     * @return array{guia_remitente: ?array, guia_transportista: ?array}
+     * @param  array<string, mixed>  $previos
+     * @return array{guia_remitente: mixed, guia_transportista: mixed}
      */
     private static function build_documentos(array $archivos, array $previos, bool $sinGuiaTransportista): array
     {
         $doc = [
             'guia_remitente' => $previos['guia_remitente'] ?? null,
+            'guia_transportista' => $sinGuiaTransportista ? null : ($previos['guia_transportista'] ?? null),
         ];
 
-        if ($sinGuiaTransportista) {
-            $doc['guia_transportista'] = null;
-        } else {
-            $doc['guia_transportista'] = $previos['guia_transportista'] ?? null;
-        }
-
         if ($archivos['guia_remitente'] !== null) {
-            $saved = ArchivoHelper::guardarArchivos('guia-segundo-tramo', [$archivos['guia_remitente']]);
+            $saved = ArchivoHelper::guardarArchivos('guias', [$archivos['guia_remitente']]);
             $doc['guia_remitente'] = $saved[0] ?? null;
         }
 
         if (! $sinGuiaTransportista && $archivos['guia_transportista'] !== null) {
-            $saved = ArchivoHelper::guardarArchivos('guia-segundo-tramo', [$archivos['guia_transportista']]);
+            $saved = ArchivoHelper::guardarArchivos('guias', [$archivos['guia_transportista']]);
             $doc['guia_transportista'] = $saved[0] ?? null;
         }
 
@@ -63,25 +58,49 @@ class GuiaSegundoTramoService
     }
 
     /**
-     * Normaliza los nombres_evidencias_* enviados por el frontend.
-     * El frontend puede enviarlos como JSON string o como array nativo (Laravel
-     * convierte multipart JSON automáticamente cuando el form está bien armado;
-     * igualmente toleramos ambos formatos).
+     * Resuelve emisor, id_empresa_emisora e id_cliente_emisor para una guía de salida.
+     * Por defecto emisor = 'Empresa' con id_empresa_emisora = empresa del despacho.
      *
-     * @return array<int, string>
+     * @param  array<string, mixed>  $data
+     * @param  array{id_despacho: int, id_empresa: ?int, id_cliente: ?int, id_punto_destino: ?int}  $contexto
+     * @return array{emisor: string, id_empresa_emisora: ?int, id_cliente_emisor: ?int}
      */
-    private static function parseNombresEvidencias(mixed $raw): array
+    private static function resolver_emisor(array $data, array $contexto): array
     {
-        if (is_string($raw)) {
-            $decoded = json_decode($raw, true);
+        $idEmpresaEmisora = null;
+        $idClienteEmisor = null;
+        $emisor = 'Empresa';
 
-            return is_array($decoded) ? array_values(array_filter(array_map('strval', $decoded))) : [];
-        }
-        if (is_array($raw)) {
-            return array_values(array_filter(array_map('strval', $raw)));
+        $idRemitenteRaw = $data['id_remitente'] ?? null;
+        $idRemitente = ($idRemitenteRaw !== null && $idRemitenteRaw !== '' && (int) $idRemitenteRaw > 0)
+            ? (int) $idRemitenteRaw
+            : null;
+        $tipoRemitente = isset($data['tipo_remitente']) ? (string) $data['tipo_remitente'] : null;
+
+        if (! empty($data['id_empresa_emisora']) && (int) $data['id_empresa_emisora'] > 0) {
+            $idEmpresaEmisora = (int) $data['id_empresa_emisora'];
+            $emisor = 'Empresa';
+        } elseif (! empty($data['id_cliente_emisor']) && (int) $data['id_cliente_emisor'] > 0) {
+            $idClienteEmisor = (int) $data['id_cliente_emisor'];
+            $emisor = 'Cliente';
+        } elseif ($idRemitente !== null) {
+            if ($tipoRemitente === TipoRemitente::PlantaDestino->value || $tipoRemitente === 'CLIENTE') {
+                $idClienteEmisor = $idRemitente;
+                $emisor = 'Cliente';
+            } else {
+                $idEmpresaEmisora = $idRemitente;
+                $emisor = 'Empresa';
+            }
+        } else {
+            $emisor = 'Empresa';
+            $idEmpresaEmisora = $contexto['id_empresa'];
         }
 
-        return [];
+        return [
+            'emisor' => $emisor,
+            'id_empresa_emisora' => $idEmpresaEmisora,
+            'id_cliente_emisor' => $idClienteEmisor,
+        ];
     }
 
     /**
@@ -89,136 +108,93 @@ class GuiaSegundoTramoService
      *
      * @return array<string, mixed>
      */
-    public static function get_guia_by_distribucion(int $idDistribucion): array
+    public static function get_guia_by_distribucion(int $idRecepcionUnidad): array
     {
-        $guia = GuiaSegundoTramoData::get_by_distribucion($idDistribucion);
+        $guia = GuiaSegundoTramoData::get_by_distribucion($idRecepcionUnidad);
 
         return ApiResponse::success($guia, $guia === null
-            ? 'La distribución aún no tiene guía de segundo tramo.'
-            : 'Guía de segundo tramo obtenida correctamente.');
+            ? 'La unidad de despacho aún no tiene guía de salida.'
+            : 'Guía de salida obtenida correctamente.');
     }
 
     /**
      * POST /api/programacion-despachos/distribuciones/{id}/guia-segundo-tramo
      *
-     * @param  array{
-     *     motivo_traslado: string,
-     *     fecha_inicio_traslado: ?string,
-     *     fecha_emision: ?string,
-     *     fecha_en_planta: ?string,
-     *     guia_remitente: ?string,
-     *     guia_transportista: ?string,
-     *     sin_guia_transportista: bool
-     * }  $data
+     * @param  array<string, mixed>  $data
      * @param  array{guia_remitente: ?UploadedFile, guia_transportista: ?UploadedFile}  $archivos
      * @return array<string, mixed>
      */
-    public static function crear_guia(int $idDistribucion, array $data, array $archivos, ?Request $request = null): array
+    public static function crear_guia(int $idRecepcionUnidad, array $data, array $archivos, ?Request $request = null): array
     {
-        // Una distribución solo puede tener una guía de segundo tramo activa.
-        $existente = GuiaSegundoTramoData::get_by_distribucion($idDistribucion);
-        if ($existente !== null && ($existente['estado'] ?? null) !== EstadoBase::Eliminado->value) {
+        $contexto = GuiaSegundoTramoData::get_contexto_recepcion_unidad($idRecepcionUnidad);
+        if ($contexto === null) {
+            return ApiResponse::error('La unidad de despacho indicada no existe.');
+        }
+
+        $existente = GuiaSegundoTramoData::get_by_distribucion($idRecepcionUnidad);
+        if ($existente !== null) {
             return ApiResponse::error(
-                'La distribución ya tiene una guía de segundo tramo registrada. Use la opción de editar.',
-                409,
+                'La unidad de despacho ya tiene una guía de salida registrada. Use la opción de editar.'
             );
         }
 
         try {
-            DB::beginTransaction();
+            $idGuia = DB::transaction(function () use ($idRecepcionUnidad, $contexto, $data, $archivos, $request): int {
+                $sinGuiaTransportista = (bool) ($data['sin_guia_transportista'] ?? false);
+                $documentos = self::build_documentos($archivos, [], $sinGuiaTransportista);
+                $idEmpleadoRegistro = self::getIdEmpleadoFromRequest($request);
+                $emisorData = self::resolver_emisor($data, $contexto);
 
-            $sinGuiaTransportista = (bool) ($data['sin_guia_transportista'] ?? false);
+                $idPuntoDestino = ! empty($data['id_punto_destino'])
+                    ? (int) $data['id_punto_destino']
+                    : $contexto['id_punto_destino'];
 
-            // Si ya existía una guía eliminada, sobreescribimos su fila; si no,
-            // insertamos una nueva.
-            $documentos = self::build_documentos($archivos, [], $sinGuiaTransportista);
+                $payload = [
+                    'id_empleado_registro' => $idEmpleadoRegistro,
+                    'id_recepcion_unidad' => $idRecepcionUnidad,
+                    'id_punto_origen' => null,
+                    'id_punto_destino' => $idPuntoDestino,
+                    'momento' => 'Salida',
+                    'emisor' => $emisorData['emisor'],
+                    'id_empresa_emisora' => $emisorData['id_empresa_emisora'],
+                    'id_cliente_emisor' => $emisorData['id_cliente_emisor'],
+                    'id_proveedor_emisor' => null,
+                    'id_concesion' => null,
+                    'peso_guia_remision' => isset($data['peso_guia_remision']) ? (float) $data['peso_guia_remision'] : 0,
+                    'peso_vehicular_total' => isset($data['peso_vehicular_total']) ? (float) $data['peso_vehicular_total'] : 0,
+                    'con_no_conformidad' => 0,
+                    'motivo_traslado' => $data['motivo_traslado'],
+                    'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
+                    'fecha_emision' => $data['fecha_emision'] ?? null,
+                    'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
+                    'guia_remitente' => $data['guia_remitente'] ?? null,
+                    'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
+                    'sin_guia_transportista' => $sinGuiaTransportista ? 1 : 0,
+                    'documentos' => json_encode($documentos),
+                    'created_at' => now()->toDateTimeString(),
+                    'estado' => EstadoBase::Activo->value,
+                ];
 
-            $idEmpleadoRegistro = self::getIdEmpleadoFromRequest($request);
-
-            // Resolver el remitente de forma MUTUAMENTE EXCLUSIVA:
-            //   Camino 1 (canónico): el frontend envía `tipo_remitente` + `id_remitente`.
-            //   Camino 2 (legacy): el frontend envía `id_empresa` o `id_planta_destino` directos.
-            // Si el Camino 1 tiene un id_remitente válido (>0), gana y el Camino 2 se ignora
-            // (así no se pisa con ceros provenientes del estado inicial del form).
-            $idEmpresa = null;
-            $idPlantaDestino = null;
-            $tipoRemitente = isset($data['tipo_remitente']) ? (string) $data['tipo_remitente'] : null;
-            $idRemitenteRaw = $data['id_remitente'] ?? null;
-            $idRemitente = ($idRemitenteRaw !== null && $idRemitenteRaw !== '' && (int) $idRemitenteRaw > 0)
-                ? (int) $idRemitenteRaw
-                : null;
-
-            if ($idRemitente !== null) {
-                // Camino canónico
-                if ($tipoRemitente === TipoRemitente::PlantaDestino->value) {
-                    $idPlantaDestino = $idRemitente;
-                } elseif ($tipoRemitente === TipoRemitente::Empresa->value) {
-                    $idEmpresa = $idRemitente;
-                }
-            } else {
-                // Camino directo (legacy): ignorar explícitamente el valor si es 0 o vacío.
-                $idEmpresaRaw = $data['id_empresa'] ?? null;
-                if ($idEmpresaRaw !== null && $idEmpresaRaw !== '' && (int) $idEmpresaRaw > 0) {
-                    $idEmpresa = (int) $idEmpresaRaw;
-                }
-                $idPlantaDestinoRaw = $data['id_planta_destino'] ?? null;
-                if ($idPlantaDestinoRaw !== null && $idPlantaDestinoRaw !== '' && (int) $idPlantaDestinoRaw > 0) {
-                    $idPlantaDestino = (int) $idPlantaDestinoRaw;
-                }
-            }
-
-            $payload = [
-                'id_ditribucion' => $idDistribucion,
-                'id_empleado_reistro' => $idEmpleadoRegistro,
-                'motivo_traslado' => $data['motivo_traslado'],
-                'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
-                'fecha_emision' => $data['fecha_emision'] ?? null,
-                'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
-                'guia_remitente' => $data['guia_remitente'] ?? null,
-                'id_empresa' => $idEmpresa,
-                'id_planta_destino' => $idPlantaDestino,
-                'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
-                'sin_guia_transportista' => $sinGuiaTransportista,
-                'log_cambios' => null,
-                'documentos' => json_encode($documentos),
-                'created_at' => now()->toDateTimeString(),
-                'estado' => EstadoBase::Activo->value,
-            ];
-
-            $idGuia = GuiaSegundoTramoData::insertar($payload);
-
-            DB::commit();
+                return GuiaSegundoTramoData::insertar($payload);
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al registrar la guía de segundo tramo: '.$e->getMessage());
+            return ApiResponse::error('Error al registrar la guía de salida: '.$e->getMessage());
         }
 
         $guiaCreada = GuiaSegundoTramoData::get_by_id($idGuia);
 
-        return ApiResponse::success($guiaCreada, 'Guía de segundo tramo registrada correctamente.');
+        return ApiResponse::success($guiaCreada, 'Guía de salida registrada correctamente.');
     }
 
     /**
      * POST /api/programacion-despachos/distribuciones/{id}/guia-segundo-tramo/{idGuia}/update
      *
-     * @param  array{
-     *     motivo_traslado: string,
-     *     fecha_inicio_traslado: ?string,
-     *     fecha_emision: ?string,
-     *     fecha_en_planta: ?string,
-     *     guia_remitente: ?string,
-     *     guia_transportista: ?string,
-     *     sin_guia_transportista: bool,
-     *     motivo?: ?string,
-     *     nombres_evidencias_nuevas?: mixed,
-     *     nombres_evidencias_eliminadas?: mixed
-     * }  $data
+     * @param  array<string, mixed>  $data
      * @param  array{guia_remitente: ?UploadedFile, guia_transportista: ?UploadedFile}  $archivos
      * @return array<string, mixed>
      */
     public static function actualizar_guia(
-        int $idDistribucion,
+        int $idRecepcionUnidad,
         int $idGuia,
         array $data,
         array $archivos,
@@ -226,190 +202,55 @@ class GuiaSegundoTramoService
     ): array {
         $guiaPrevio = GuiaSegundoTramoData::get_by_id($idGuia);
         if (! $guiaPrevio) {
-            return ApiResponse::error('No se encontró la guía de segundo tramo.', 404);
+            return ApiResponse::error('No se encontró la guía de salida.');
         }
-        if ((int) ($guiaPrevio['id_ditribucion'] ?? 0) !== $idDistribucion) {
-            return ApiResponse::error('La guía no pertenece a la distribución indicada.', 422);
+        if ((int) ($guiaPrevio['id_recepcion_unidad'] ?? 0) !== $idRecepcionUnidad) {
+            return ApiResponse::error('La guía no pertenece a la unidad de despacho indicada.');
         }
         if (($guiaPrevio['estado'] ?? null) !== EstadoBase::Activo->value) {
-            return ApiResponse::error('Solo se pueden editar guías activas.', 422);
+            return ApiResponse::error('Solo se pueden editar guías activas.');
+        }
+
+        $contexto = GuiaSegundoTramoData::get_contexto_recepcion_unidad($idRecepcionUnidad);
+        if ($contexto === null) {
+            return ApiResponse::error('La unidad de despacho indicada no existe.');
         }
 
         try {
-            DB::beginTransaction();
+            DB::transaction(function () use ($idGuia, $guiaPrevio, $contexto, $data, $archivos): void {
+                $sinGuiaTransportista = (bool) ($data['sin_guia_transportista'] ?? false);
+                $previosDocumentos = is_array($guiaPrevio['documentos'] ?? null) ? $guiaPrevio['documentos'] : [];
+                $documentos = self::build_documentos($archivos, $previosDocumentos, $sinGuiaTransportista);
+                $emisorData = self::resolver_emisor($data, $contexto);
 
-            $sinGuiaTransportista = (bool) ($data['sin_guia_transportista'] ?? false);
-            $previosDocumentos = is_array($guiaPrevio['documentos'] ?? null) ? $guiaPrevio['documentos'] : [];
-            $documentos = self::build_documentos($archivos, $previosDocumentos, $sinGuiaTransportista);
+                $idPuntoDestino = array_key_exists('id_punto_destino', $data)
+                    ? (! empty($data['id_punto_destino']) ? (int) $data['id_punto_destino'] : null)
+                    : ($guiaPrevio['id_punto_destino'] ?? $contexto['id_punto_destino']);
 
-            // Resolver el remitente de forma MUTUAMENTE EXCLUSIVA:
-            //   Camino 1 (canónico): el frontend envía `tipo_remitente` + `id_remitente`.
-            //   Camino 2 (legacy): el frontend envía `id_empresa` o `id_planta_destino` directos.
-            // Si el Camino 1 tiene un id_remitente válido (>0), gana y el Camino 2 se ignora
-            // (así no se pisa con ceros provenientes del estado inicial del form).
-            $idEmpresa = null;
-            $idPlantaDestino = null;
-            $tipoRemitente = isset($data['tipo_remitente']) ? (string) $data['tipo_remitente'] : null;
-            $idRemitenteRaw = $data['id_remitente'] ?? null;
-            $idRemitente = ($idRemitenteRaw !== null && $idRemitenteRaw !== '' && (int) $idRemitenteRaw > 0)
-                ? (int) $idRemitenteRaw
-                : null;
-
-            if ($idRemitente !== null) {
-                // Camino canónico
-                if ($tipoRemitente === TipoRemitente::PlantaDestino->value) {
-                    $idPlantaDestino = $idRemitente;
-                } elseif ($tipoRemitente === TipoRemitente::Empresa->value) {
-                    $idEmpresa = $idRemitente;
-                }
-            } else {
-                // Camino directo (legacy): ignorar explícitamente el valor si es 0 o vacío.
-                $idEmpresaRaw = $data['id_empresa'] ?? null;
-                if ($idEmpresaRaw !== null && $idEmpresaRaw !== '' && (int) $idEmpresaRaw > 0) {
-                    $idEmpresa = (int) $idEmpresaRaw;
-                }
-                $idPlantaDestinoRaw = $data['id_planta_destino'] ?? null;
-                if ($idPlantaDestinoRaw !== null && $idPlantaDestinoRaw !== '' && (int) $idPlantaDestinoRaw > 0) {
-                    $idPlantaDestino = (int) $idPlantaDestinoRaw;
-                }
-            }
-
-            $nuevosValores = [
-                'motivo_traslado' => $data['motivo_traslado'],
-                'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
-                'fecha_emision' => $data['fecha_emision'] ?? null,
-                'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
-                'guia_remitente' => $data['guia_remitente'] ?? null,
-                'id_empresa' => $idEmpresa,
-                'id_planta_destino' => $idPlantaDestino,
-                'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
-                'sin_guia_transportista' => $sinGuiaTransportista,
-                'documentos' => json_encode($documentos),
-            ];
-
-            // ---- auditoría ----
-            $cambios = [];
-            $camposAuditar = [
-                'motivo_traslado' => ['nombre' => 'Motivo de traslado', 'tipo' => 'string'],
-                'fecha_inicio_traslado' => ['nombre' => 'Fecha inicio traslado', 'tipo' => 'string'],
-                'fecha_emision' => ['nombre' => 'Fecha de emisión', 'tipo' => 'string'],
-                'fecha_en_planta' => ['nombre' => 'Fecha en planta', 'tipo' => 'string'],
-                'guia_remitente' => ['nombre' => 'Guía remitente', 'tipo' => 'string'],
-                'id_empresa' => ['nombre' => 'ID Empresa remitente', 'tipo' => 'string'],
-                'id_planta_destino' => ['nombre' => 'ID Planta destino remitente', 'tipo' => 'string'],
-                'guia_transportista' => ['nombre' => 'Guía transportista', 'tipo' => 'string'],
-                'sin_guia_transportista' => ['nombre' => 'Sin guía transportista', 'tipo' => 'bool'],
-            ];
-
-            foreach ($camposAuditar as $campoBd => $meta) {
-                $valAnt = $guiaPrevio[$campoBd] ?? null;
-                $valNue = $nuevosValores[$campoBd] ?? null;
-
-                if ($meta['tipo'] === 'bool') {
-                    $valAnt = ! empty($valAnt);
-                    $valNue = ! empty($valNue);
-                } else {
-                    $valAnt = $valAnt !== null ? trim((string) $valAnt) : '';
-                    $valNue = $valNue !== null ? trim((string) $valNue) : '';
-                }
-
-                if ($valAnt !== $valNue) {
-                    $cambios[] = [
-                        'campo_bd' => $campoBd,
-                        'campo' => $meta['nombre'],
-                        'valor_anterior' => $valAnt === '' ? '—' : $valAnt,
-                        'valor_nuevo' => $valNue === '' ? '—' : $valNue,
-                    ];
-                }
-            }
-
-            // ---- auditoría de documentos ----
-            $nombresNuevos = self::parseNombresEvidencias($data['nombres_evidencias_nuevas'] ?? null);
-            $nombresEliminados = self::parseNombresEvidencias($data['nombres_evidencias_eliminadas'] ?? null);
-
-            $docFields = [
-                'guia_remitente' => 'Documento guía remitente',
-                'guia_transportista' => 'Documento guía transportista',
-            ];
-            foreach ($docFields as $docKey => $docLabel) {
-                $previoDoc = is_array($previosDocumentos) ? ($previosDocumentos[$docKey] ?? null) : null;
-                $nuevoDoc = is_array($documentos) ? ($documentos[$docKey] ?? null) : null;
-
-                $archivoSubido = $archivos[$docKey] ?? null;
-                $previoNombre = is_array($previoDoc) ? ($previoDoc['nombre_original'] ?? null) : null;
-                $nuevoNombre = is_array($nuevoDoc) ? ($nuevoDoc['nombre_original'] ?? null) : null;
-
-                if ($archivoSubido !== null) {
-                    $label = $nuevoNombre ?? 'archivo';
-                    if ($previoNombre !== null && $previoNombre !== $label) {
-                        $cambios[] = [
-                            'campo_bd' => "documento_{$docKey}",
-                            'campo' => $docLabel,
-                            'valor_anterior' => $previoNombre,
-                            'valor_nuevo' => $label,
-                        ];
-                    } elseif ($previoNombre === null) {
-                        $cambios[] = [
-                            'campo_bd' => "documento_{$docKey}",
-                            'campo' => $docLabel,
-                            'valor_anterior' => '—',
-                            'valor_nuevo' => $label,
-                        ];
-                    }
-                } elseif ($previoNombre !== null && $nuevoNombre === null) {
-                    $cambios[] = [
-                        'campo_bd' => "documento_{$docKey}",
-                        'campo' => $docLabel,
-                        'valor_anterior' => $previoNombre,
-                        'valor_nuevo' => '—',
-                    ];
-                }
-            }
-
-            // Si el frontend reporto nombres nuevos/eliminados pero no subi archivos,
-            // registrarlos para trazabilidad (cubre bajas marcadas en UI sin reupload).
-            foreach ($nombresNuevos as $nombre) {
-                $cambios[] = [
-                    'campo_bd' => 'documento_nuevo',
-                    'campo' => 'Archivo nuevo',
-                    'valor_anterior' => '—',
-                    'valor_nuevo' => $nombre,
+                $updates = [
+                    'id_punto_destino' => $idPuntoDestino,
+                    'emisor' => $emisorData['emisor'],
+                    'id_empresa_emisora' => $emisorData['id_empresa_emisora'],
+                    'id_cliente_emisor' => $emisorData['id_cliente_emisor'],
+                    'motivo_traslado' => $data['motivo_traslado'],
+                    'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
+                    'fecha_emision' => $data['fecha_emision'] ?? null,
+                    'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
+                    'guia_remitente' => $data['guia_remitente'] ?? null,
+                    'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
+                    'sin_guia_transportista' => $sinGuiaTransportista ? 1 : 0,
+                    'documentos' => json_encode($documentos),
                 ];
-            }
-            foreach ($nombresEliminados as $nombre) {
-                $cambios[] = [
-                    'campo_bd' => 'documento_eliminado',
-                    'campo' => 'Archivo eliminado',
-                    'valor_anterior' => $nombre,
-                    'valor_nuevo' => '—',
-                ];
-            }
 
-            $logActual = is_array($guiaPrevio['log_cambios'] ?? null) ? $guiaPrevio['log_cambios'] : [];
-            $idEmpleado = self::getIdEmpleadoFromRequest($request);
-            if (! empty($cambios)) {
-                $nuevoLog = RES_CambiosLog::crear(
-                    $idEmpleado ?? 0,
-                    $data['motivo'] ?? null,
-                    $cambios,
-                );
-                array_unshift($logActual, $nuevoLog);
-            }
-
-            $nuevosValores['log_cambios'] = json_encode($logActual);
-
-            GuiaSegundoTramoData::update($idGuia, $nuevosValores);
-
-            DB::commit();
+                GuiaSegundoTramoData::update($idGuia, $updates);
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al actualizar la guía de segundo tramo: '.$e->getMessage());
+            return ApiResponse::error('Error al actualizar la guía de salida: '.$e->getMessage());
         }
 
         $guiaActualizada = GuiaSegundoTramoData::get_by_id($idGuia);
 
-        return ApiResponse::success($guiaActualizada, 'Guía de segundo tramo actualizada correctamente.');
+        return ApiResponse::success($guiaActualizada, 'Guía de salida actualizada correctamente.');
     }
 
     /**
@@ -417,56 +258,36 @@ class GuiaSegundoTramoService
      *
      * @return array<string, mixed>
      */
-    public static function anular_guia(int $idDistribucion, int $idGuia, ?Request $request = null): array
+    public static function anular_guia(int $idRecepcionUnidad, int $idGuia, ?Request $request = null): array
     {
         try {
-            DB::beginTransaction();
+            $error = DB::transaction(function () use ($idRecepcionUnidad, $idGuia): ?string {
+                $guia = GuiaSegundoTramoData::get_by_id($idGuia);
+                if (! $guia) {
+                    return 'No se encontró la guía de salida.';
+                }
+                if ((int) ($guia['id_recepcion_unidad'] ?? 0) !== $idRecepcionUnidad) {
+                    return 'La guía no pertenece a la unidad de despacho indicada.';
+                }
+                if (($guia['estado'] ?? null) !== EstadoBase::Activo->value) {
+                    return 'La guía ya se encuentra anulada.';
+                }
 
-            $guia = GuiaSegundoTramoData::get_by_id($idGuia);
-            if (! $guia) {
-                DB::rollBack();
+                GuiaSegundoTramoData::update_estado($idGuia, EstadoGuiaPrimerTramo::Anulado->value);
 
-                return ApiResponse::error('No se encontró la guía de segundo tramo.', 404);
+                return null;
+            });
+
+            if ($error !== null) {
+                return ApiResponse::error($error);
             }
-            if ((int) ($guia['id_ditribucion'] ?? 0) !== $idDistribucion) {
-                DB::rollBack();
-
-                return ApiResponse::error('La guía no pertenece a la distribución indicada.', 422);
-            }
-            if (($guia['estado'] ?? null) !== EstadoBase::Activo->value) {
-                DB::rollBack();
-
-                return ApiResponse::error('La guía ya se encuentra anulada.');
-            }
-
-            $logActual = is_array($guia['log_cambios'] ?? null) ? $guia['log_cambios'] : [];
-            $idEmpleado = self::getIdEmpleadoFromRequest($request);
-
-            $logAnulacion = RES_CambiosLog::crear($idEmpleado ?? 0, 'Anulación de guía de segundo tramo', [
-                [
-                    'campo_bd' => 'estado',
-                    'campo' => 'Estado',
-                    'valor_anterior' => EstadoBase::Activo->value,
-                    'valor_nuevo' => EstadoBase::Eliminado->value,
-                ],
-            ]);
-            array_unshift($logActual, $logAnulacion);
-
-            GuiaSegundoTramoData::update($idGuia, [
-                'estado' => EstadoBase::Eliminado->value,
-                'log_cambios' => json_encode($logActual),
-            ]);
-
-            DB::commit();
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al anular la guía de segundo tramo: '.$e->getMessage());
+            return ApiResponse::error('Error al anular la guía de salida: '.$e->getMessage());
         }
 
         return ApiResponse::success(
             GuiaSegundoTramoData::get_by_id($idGuia),
-            'Guía de segundo tramo anulada correctamente.',
+            'Guía de salida anulada correctamente.',
         );
     }
 }

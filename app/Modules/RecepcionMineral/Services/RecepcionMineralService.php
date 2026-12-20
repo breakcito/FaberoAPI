@@ -202,7 +202,7 @@ class RecepcionMineralService
     public static function crear_lote(
         int $id,
         int $idEmpleadoRegistro,
-        string $condicionIngreso,
+        ?string $condicionIngreso,
         int $idEmpresa,
         bool $particionar = false,
         ?string $correlativoManual = null,
@@ -211,6 +211,20 @@ class RecepcionMineralService
         $recepcion = RecepcionUnidad::find($id);
         if (! $recepcion) {
             return ApiResponse::error('No se encontró el registro de recepción.');
+        }
+
+        // Condición de ingreso automática según el tipo_ingreso de la unidad:
+        //   - 'Recepción de Mineral' → Comercializacion
+        //   - 'Otros Servicios'      → OtrosServicios
+        if ($recepcion->tipo_ingreso === 'Despacho de Mineral') {
+            return ApiResponse::error('No se pueden crear lotes de recepción en una unidad de Despacho de Mineral.', 422);
+        }
+        if ($recepcion->tipo_ingreso === 'Recepción de Mineral') {
+            $condicionIngreso = CondicionIngreso::Comercializacion->value;
+        } elseif ($recepcion->tipo_ingreso === 'Otros Servicios') {
+            $condicionIngreso = CondicionIngreso::OtrosServicios->value;
+        } elseif (empty($condicionIngreso)) {
+            $condicionIngreso = CondicionIngreso::Comercializacion->value;
         }
 
         $empresa = Empresa::find($idEmpresa);
@@ -301,21 +315,7 @@ class RecepcionMineralService
         }
 
         // Flujo normal: crear ticket de balanza al generar el lote.
-        $correlativoTicketData = CorrelativoHelper::generar(
-            tabla: 'ticket_balanza',
-            prefijo: '',
-            filtros: [],
-            longitudCeros: 0,
-            reseteo: Periodo::Diario,
-            formatoFecha: 'dmy',
-            incluirPrefijo: false,
-        );
-
-        $ticketId = DB::table('ticket_balanza')->insertGetId([
-            'correlativo' => $correlativoTicketData['correlativo'],
-            'numero_correlativo' => $correlativoTicketData['numero_correlativo'],
-            'created_at' => now(),
-        ]);
+        $ticketId = RecepcionMineralData::crear_ticket_balanza()['id'];
 
         $lote = LoteMineral::create([
             'id_recepcion_unidad' => $id,
@@ -359,7 +359,7 @@ class RecepcionMineralService
     /**
      * Registrar la información del peso inicial de un lote.
      */
-    public static function registrar_peso_inicial(int $loteId, array $data, array $archivos): array
+    public static function registrar_peso_inicial(int $loteId, array $data, array $archivos, ?int $idEmpleado = null): array
     {
         $lote = LoteMineral::find($loteId);
         if (! $lote) {
@@ -380,9 +380,11 @@ class RecepcionMineralService
             $evidenciasGuardadas = ArchivoHelper::guardarArchivos('lotes', $archivos);
         }
 
-        $lote->id_proveedor_minero = $data['id_proveedor_minero'] ? (int) $data['id_proveedor_minero'] : null;
-        $lote->id_zona_origen = $data['id_zona_origen'] ? (int) $data['id_zona_origen'] : null;
-        $lote->numero_contacto = $data['numero_contacto'];
+        $lote->id_proveedor_minero = ! empty($data['id_proveedor_minero']) ? (int) $data['id_proveedor_minero'] : null;
+        if (array_key_exists('id_punto_origen', $data)) {
+            $lote->id_punto_origen = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
+        }
+        $lote->numero_contacto = $data['numero_contacto'] ?? $lote->numero_contacto;
         // Producto y tipo de mineral ya no se capturan en el formulario: si
         // vienen, se actualizan; si no, se conservan los valores del lote.
         if (array_key_exists('tipo_producto', $data)) {
@@ -400,25 +402,23 @@ class RecepcionMineralService
 
         // Al registrar el peso inicial desde balanza, crear registro en ticket_balanza si no tiene uno
         if (! $lote->id_ticket_balanza) {
-            $correlativoTicketData = CorrelativoHelper::generar(
-                tabla: 'ticket_balanza',
-                prefijo: '',
-                filtros: [],
-                longitudCeros: 0,
-                reseteo: Periodo::Diario,
-                formatoFecha: 'dmy',
-                incluirPrefijo: false,
-            );
-
-            $ticketId = DB::table('ticket_balanza')->insertGetId([
-                'correlativo' => $correlativoTicketData['correlativo'],
-                'numero_correlativo' => $correlativoTicketData['numero_correlativo'],
-                'created_at' => now(),
-            ]);
-            $lote->id_ticket_balanza = $ticketId;
+            $lote->id_ticket_balanza = RecepcionMineralData::crear_ticket_balanza()['id'];
         }
 
         $lote->save();
+
+        // Actualizar progresivamente la guía de entrada si se envió info de guías o punto origen.
+        if ($lote->id_recepcion_unidad !== null) {
+            self::sincronizar_guia_entrada_progresiva(
+                (int) $lote->id_recepcion_unidad,
+                $idEmpleado,
+                $data,
+                $lote->id_proveedor_minero !== null ? (int) $lote->id_proveedor_minero : null,
+                $lote->id_punto_origen !== null ? (int) $lote->id_punto_origen : null,
+                $loteId,
+                null,
+            );
+        }
 
         // La balanza queda libre para publicar la siguiente lectura (peso final).
         self::liberar_balanza();
@@ -460,7 +460,7 @@ class RecepcionMineralService
     /**
      * Registrar la información del peso final de un lote.
      */
-    public static function registrar_peso_final(int $loteId, array $data, array $archivos): array
+    public static function registrar_peso_final(int $loteId, array $data, array $archivos, ?int $idEmpleado = null): array
     {
         $lote = LoteMineral::find($loteId);
         if (! $lote) {
@@ -498,8 +498,8 @@ class RecepcionMineralService
         if (array_key_exists('id_proveedor_minero', $data)) {
             $lote->id_proveedor_minero = $data['id_proveedor_minero'] ? (int) $data['id_proveedor_minero'] : null;
         }
-        if (array_key_exists('id_zona_origen', $data)) {
-            $lote->id_zona_origen = $data['id_zona_origen'] ? (int) $data['id_zona_origen'] : null;
+        if (array_key_exists('id_punto_origen', $data)) {
+            $lote->id_punto_origen = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
         }
         if (array_key_exists('numero_contacto', $data)) {
             $lote->numero_contacto = $data['numero_contacto'];
@@ -526,6 +526,19 @@ class RecepcionMineralService
         $lote->peso_actual = $lote->peso_neto; // Mantener peso_actual sincronizado con peso_neto
         $lote->evidencias = $evidenciasGuardadas;
         $lote->save();
+
+        // Actualizar progresivamente la guía de entrada si se envió info de guías o punto origen.
+        if ($lote->id_recepcion_unidad !== null) {
+            self::sincronizar_guia_entrada_progresiva(
+                (int) $lote->id_recepcion_unidad,
+                $idEmpleado,
+                $data,
+                $lote->id_proveedor_minero !== null ? (int) $lote->id_proveedor_minero : null,
+                $lote->id_punto_origen !== null ? (int) $lote->id_punto_origen : null,
+                $loteId,
+                null,
+            );
+        }
 
         // La balanza queda libre para publicar la siguiente lectura.
         self::liberar_balanza();
@@ -556,25 +569,15 @@ class RecepcionMineralService
         $tipoIngreso = $recepcion->tipo_ingreso;
 
         if ($tipoIngreso === 'Despacho de Mineral') {
-            $idDistribucion = DB::table('recepcion_unidad')
-                ->where('id', $id)
-                ->value('id_distribucion');
+            $detalles = RecepcionMineralData::get_distribucion_detalles_by_recepcion($id);
 
-            if (! $idDistribucion) {
-                return ApiResponse::error('La unidad de despacho no tiene una distribución asociada.');
-            }
-
-            $detalles = DB::table('distribucion_detalle')
-                ->where('id_distribucion', $idDistribucion)
-                ->get();
-
-            if ($detalles->isEmpty()) {
-                return ApiResponse::error('Debe registrar al menos un detalle de distribución con peso.');
+            if (empty($detalles)) {
+                return ApiResponse::error('Debe registrar al menos una carga del despacho con peso.');
             }
 
             foreach ($detalles as $detalle) {
                 if ($detalle->peso_neto === null || ! $detalle->peso_tara_confirmado || ! $detalle->peso_bruto_confirmado) {
-                    return ApiResponse::error('Todos los detalles de distribución deben tener la tara y el bruto confirmados.');
+                    return ApiResponse::error('Todas las cargas del despacho deben tener la tara y el bruto confirmados.');
                 }
             }
         } else {
@@ -726,7 +729,9 @@ class RecepcionMineralService
             $lote->condicion_ingreso = $newCondicion;
         }
 
-        $ru = \DB::table('recepcion_unidad')->where('id', $lote->id_recepcion_unidad)->first();
+        $ru = $lote->id_recepcion_unidad !== null
+            ? RecepcionMineralData::get_recepcion_raw((int) $lote->id_recepcion_unidad)
+            : null;
 
         // 2. Comparar el resto de los campos editables
         $camposAuditar = [
@@ -737,21 +742,21 @@ class RecepcionMineralService
                     if (! $id) {
                         return null;
                     }
-                    $p = \DB::table('proveedor')->where('id', $id)->first();
+                    $p = RecepcionMineralData::get_proveedor_by_id((int) $id);
 
                     return $p ? $p->razon_social : "ID #$id";
                 },
             ],
-            'id_zona_origen' => [
-                'nombre' => 'Zona de origen',
+            'id_punto_origen' => [
+                'nombre' => 'Punto de origen',
                 'tipo' => 'int',
                 'resolver' => function ($id) {
                     if (! $id) {
                         return null;
                     }
-                    $z = \DB::table('zona_origen')->where('id', $id)->first();
+                    $pg = RecepcionMineralData::get_punto_guia_by_id((int) $id);
 
-                    return $z ? $z->nombre : "ID #$id";
+                    return $pg ? $pg->direccion : "ID #$id";
                 },
             ],
             'numero_contacto' => ['nombre' => 'Número de contacto', 'tipo' => 'string'],
@@ -766,6 +771,9 @@ class RecepcionMineralService
         }
 
         foreach ($camposAuditar as $campoBd => $meta) {
+            if (! array_key_exists($campoBd, $data)) {
+                continue;
+            }
             $valAnt = $lote->$campoBd;
             $valNue = $data[$campoBd];
 
@@ -802,7 +810,7 @@ class RecepcionMineralService
                     if (! $id) {
                         return null;
                     }
-                    $v = DB::table('vehiculo')->where('id', $id)->first();
+                    $v = RecepcionMineralData::get_vehiculo_by_id((int) $id);
 
                     return $v ? $v->placa : "ID #$id";
                 },
@@ -813,7 +821,7 @@ class RecepcionMineralService
                     if (! $id) {
                         return null;
                     }
-                    $e = DB::table('empresa_transporte')->where('id', $id)->first();
+                    $e = RecepcionMineralData::get_empresa_transporte_by_id((int) $id);
 
                     return $e ? $e->razon_social : "ID #$id";
                 },
@@ -824,7 +832,7 @@ class RecepcionMineralService
                     if (! $id) {
                         return null;
                     }
-                    $c = DB::table('conductor')->where('id', $id)->first();
+                    $c = RecepcionMineralData::get_conductor_by_id((int) $id);
 
                     return $c ? trim($c->nombre.' '.$c->apellido) : "ID #$id";
                 },
@@ -916,9 +924,11 @@ class RecepcionMineralService
         }
 
         // Actualizar datos del lote
-        $lote->id_proveedor_minero = $data['id_proveedor_minero'] ? (int) $data['id_proveedor_minero'] : null;
-        $lote->id_zona_origen = $data['id_zona_origen'] ? (int) $data['id_zona_origen'] : null;
-        $lote->numero_contacto = $data['numero_contacto'];
+        $lote->id_proveedor_minero = ! empty($data['id_proveedor_minero']) ? (int) $data['id_proveedor_minero'] : null;
+        if (array_key_exists('id_punto_origen', $data)) {
+            $lote->id_punto_origen = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
+        }
+        $lote->numero_contacto = $data['numero_contacto'] ?? $lote->numero_contacto;
         $lote->tipo_producto = $data['tipo_producto'];
         $lote->tipo_mineral = $data['tipo_mineral'];
 
@@ -942,10 +952,11 @@ class RecepcionMineralService
         $lote->save();
 
         // Transporte: se persiste en la unidad que pesó el lote.
-        if (! empty($actualizacionesTransporte)) {
-            DB::table('recepcion_unidad')
-                ->where('id', $lote->id_recepcion_unidad)
-                ->update($actualizacionesTransporte);
+        if (! empty($actualizacionesTransporte) && $lote->id_recepcion_unidad !== null) {
+            RecepcionMineralData::actualizar_recepcion_raw(
+                (int) $lote->id_recepcion_unidad,
+                $actualizacionesTransporte,
+            );
         }
 
         $updatedLote = RecepcionMineralData::get_lote_by_id($loteId);
@@ -1247,11 +1258,11 @@ class RecepcionMineralService
 
     /**
      * Actualizar los campos no-peso del lote padre (cascada a todas las particiones).
-     * Los campos editables: id_proveedor_minero, id_zona_origen, numero_contacto,
+     * Los campos editables: id_proveedor_minero, id_punto_origen, numero_contacto,
      * tipo_producto, tipo_mineral. Se persisten en lote_mineral y se devuelven
      * las particiones actualizadas (con campos del padre hidratados).
      *
-     * @param  array{id_proveedor_minero?: int|null, id_zona_origen?: int|null, numero_contacto?: string|null, tipo_producto?: string|null, tipo_mineral?: string|null}  $data
+     * @param  array{id_proveedor_minero?: int|null, id_punto_origen?: int|null, numero_contacto?: string|null, tipo_producto?: string|null, tipo_mineral?: string|null}  $data
      */
     public static function actualizar_campos_no_peso(int $idParticion, array $data, ?int $idEmpleado = null): array
     {
@@ -1276,7 +1287,7 @@ class RecepcionMineralService
         $cambios = [];
         $campos = [
             'id_proveedor_minero' => ['tipo' => 'int', 'etiqueta' => 'Proveedor minero'],
-            'id_zona_origen' => ['tipo' => 'int', 'etiqueta' => 'Zona de origen'],
+            'id_punto_origen' => ['tipo' => 'int', 'etiqueta' => 'Punto de origen'],
             'numero_contacto' => ['tipo' => 'string', 'etiqueta' => 'Número de contacto'],
             'tipo_producto' => ['tipo' => 'string', 'etiqueta' => 'Tipo de producto'],
             'tipo_mineral' => ['tipo' => 'string', 'etiqueta' => 'Tipo de mineral'],
@@ -1462,7 +1473,7 @@ class RecepcionMineralService
             // ── 3. Campos no-peso del lote padre (cascada a las particiones) ──
             $camposNoPeso = [
                 'id_proveedor_minero' => ['Proveedor minero', 'int'],
-                'id_zona_origen' => ['Zona de origen', 'int'],
+                'id_punto_origen' => ['Punto de origen', 'int'],
                 'numero_contacto' => ['Número de contacto', 'string'],
                 'tipo_producto' => ['Tipo de producto', 'string'],
                 'tipo_mineral' => ['Tipo de mineral', 'string'],
@@ -1565,13 +1576,13 @@ class RecepcionMineralService
      * Registrar peso inicial de una partición. Crea el ticket de balanza si no tiene uno.
      * Devuelve la partición hidratada con el correlativo del ticket.
      *
-     * Si la request incluye campos no-peso (id_proveedor_minero, id_zona_origen,
+     * Si la request incluye campos no-peso (id_proveedor_minero, id_punto_origen,
      * numero_contacto, tipo_producto, tipo_mineral), se persisten en el lote
      * padre para que las demás particiones los hereden vía JOIN al listarse.
      *
-     * @param  array{peso_inicial: float, fecha_hora_peso_inicial?: string|null, observacion_peso_inicial?: string|null, evidencias_existentes?: array<int, mixed>|null, id_proveedor_minero?: int|null, id_zona_origen?: int|null, numero_contacto?: string|null, tipo_producto?: string|null, tipo_mineral?: string|null}  $data
+     * @param  array{peso_inicial: float, fecha_hora_peso_inicial?: string|null, observacion_peso_inicial?: string|null, evidencias_existentes?: array<int, mixed>|null, id_proveedor_minero?: int|null, id_punto_origen?: int|null, numero_contacto?: string|null, tipo_producto?: string|null, tipo_mineral?: string|null, guia_remitente?: string|null, guia_transportista?: string|null}  $data
      */
-    public static function registrar_peso_inicial_particion(int $idParticion, array $data, array $archivos): array
+    public static function registrar_peso_inicial_particion(int $idParticion, array $data, array $archivos, ?int $idEmpleado = null): array
     {
         DB::beginTransaction();
         try {
@@ -1597,22 +1608,7 @@ class RecepcionMineralService
 
             // Crear ticket de balanza si la partición aún no tiene uno.
             if ($particion->id_ticket_balanza === null) {
-                $correlativoTicketData = CorrelativoHelper::generar(
-                    tabla: 'ticket_balanza',
-                    prefijo: '',
-                    filtros: [],
-                    longitudCeros: 0,
-                    reseteo: Periodo::Diario,
-                    formatoFecha: 'dmy',
-                    incluirPrefijo: false,
-                );
-
-                $ticketId = DB::table('ticket_balanza')->insertGetId([
-                    'correlativo' => $correlativoTicketData['correlativo'],
-                    'numero_correlativo' => $correlativoTicketData['numero_correlativo'],
-                    'created_at' => now(),
-                ]);
-                $particion->id_ticket_balanza = $ticketId;
+                $particion->id_ticket_balanza = RecepcionMineralData::crear_ticket_balanza()['id'];
             }
 
             // Evidencias: merge con existentes + archivos nuevos.
@@ -1635,6 +1631,21 @@ class RecepcionMineralService
             // Cascada de campos no-peso al lote padre (si vienen en la request).
             self::persistir_campos_no_peso_en_padre((int) $particion->id_lote_mineral, $data);
 
+            // Actualizar progresivamente la guía de entrada de la unidad de la partición.
+            if ($particion->id_recepcion_unidad !== null) {
+                $idProv = ! empty($data['id_proveedor_minero']) ? (int) $data['id_proveedor_minero'] : null;
+                $idPunto = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
+                self::sincronizar_guia_entrada_progresiva(
+                    (int) $particion->id_recepcion_unidad,
+                    $idEmpleado,
+                    $data,
+                    $idProv,
+                    $idPunto,
+                    (int) $particion->id_lote_mineral,
+                    $idParticion,
+                );
+            }
+
             // La balanza queda libre para publicar la siguiente lectura.
             self::liberar_balanza();
 
@@ -1656,10 +1667,10 @@ class RecepcionMineralService
      * Si la request incluye campos no-peso, también se persisten en el lote
      * padre (mismo criterio que `registrar_peso_inicial_particion`).
      *
-     * @param  array{peso_final: float, fecha_hora_peso_final?: string|null, observacion_peso_final?: string|null, evidencias_existentes?: array<int, mixed>|null, id_proveedor_minero?: int|null, id_zona_origen?: int|null, numero_contacto?: string|null, tipo_producto?: string|null, tipo_mineral?: string|null}  $data
+     * @param  array{peso_final: float, fecha_hora_peso_final?: string|null, observacion_peso_final?: string|null, evidencias_existentes?: array<int, mixed>|null, id_proveedor_minero?: int|null, id_punto_origen?: int|null, numero_contacto?: string|null, tipo_producto?: string|null, tipo_mineral?: string|null, guia_remitente?: string|null, guia_transportista?: string|null}  $data
      * @param  array<\Illuminate\Http\UploadedFile>  $archivos
      */
-    public static function registrar_peso_final_particion(int $idParticion, array $data, array $archivos = []): array
+    public static function registrar_peso_final_particion(int $idParticion, array $data, array $archivos = [], ?int $idEmpleado = null): array
     {
         $particion = ParticionLoteMineral::find($idParticion);
         if (! $particion) {
@@ -1701,6 +1712,21 @@ class RecepcionMineralService
         // Cascada de campos no-peso al lote padre (si vienen en la request).
         self::persistir_campos_no_peso_en_padre((int) $particion->id_lote_mineral, $data);
 
+        // Actualizar progresivamente la guía de entrada de la unidad de la partición.
+        if ($particion->id_recepcion_unidad !== null) {
+            $idProv = ! empty($data['id_proveedor_minero']) ? (int) $data['id_proveedor_minero'] : null;
+            $idPunto = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
+            self::sincronizar_guia_entrada_progresiva(
+                (int) $particion->id_recepcion_unidad,
+                $idEmpleado,
+                $data,
+                $idProv,
+                $idPunto,
+                (int) $particion->id_lote_mineral,
+                $idParticion,
+            );
+        }
+
         // La balanza queda libre para publicar la siguiente lectura.
         self::liberar_balanza();
 
@@ -1727,13 +1753,13 @@ class RecepcionMineralService
      * `registrar_peso_final_particion`. Solo actualiza los campos que vienen
      * explícitamente en $data.
      *
-     * @param  array{id_proveedor_minero?: mixed, id_zona_origen?: mixed, numero_contacto?: mixed, tipo_producto?: mixed, tipo_mineral?: mixed}  $data
+     * @param  array{id_proveedor_minero?: mixed, id_punto_origen?: mixed, numero_contacto?: mixed, tipo_producto?: mixed, tipo_mineral?: mixed}  $data
      */
     private static function persistir_campos_no_peso_en_padre(int $idLote, array $data): void
     {
         $campos = [
             'id_proveedor_minero',
-            'id_zona_origen',
+            'id_punto_origen',
             'numero_contacto',
             'tipo_producto',
             'tipo_mineral',
@@ -1979,5 +2005,288 @@ class RecepcionMineralService
         $data['particion'] = $particion->particion;
 
         return ApiResponse::success($data, 'Ticket de balanza de la partición obtenido correctamente.');
+    }
+
+    /**
+     * Sincroniza progresivamente la guía de Entrada (`guia`) cuando en balanza
+     * se informa `guia_remitente`, `guia_transportista` o `id_punto_origen`.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private static function sincronizar_guia_entrada_progresiva(
+        int $idRecepcionUnidad,
+        ?int $idEmpleado,
+        array $data,
+        ?int $idProveedorLote,
+        ?int $idPuntoOrigen,
+        ?int $idLoteMineral,
+        ?int $idParticion,
+    ): void {
+        $guiaRemitente = array_key_exists('guia_remitente', $data) ? $data['guia_remitente'] : null;
+        $guiaTransportista = array_key_exists('guia_transportista', $data) ? $data['guia_transportista'] : null;
+
+        $hayGuiaTexto = ($guiaRemitente !== null && trim((string) $guiaRemitente) !== '')
+            || ($guiaTransportista !== null && trim((string) $guiaTransportista) !== '');
+        if (! $hayGuiaTexto && $idPuntoOrigen === null) {
+            return;
+        }
+
+        $recepcion = RecepcionUnidad::find($idRecepcionUnidad);
+        if (! $recepcion) {
+            return;
+        }
+
+        $esOtrosServicios = $recepcion->tipo_ingreso === 'Otros Servicios';
+        $emisor = $esOtrosServicios ? 'Cliente' : 'Proveedor';
+        $idProveedorEmisor = $esOtrosServicios
+            ? null
+            : ($idProveedorLote ?? RecepcionMineralData::get_proveedor_principal_recepcion($idRecepcionUnidad));
+        $idClienteEmisor = $esOtrosServicios
+            ? RecepcionMineralData::get_cliente_principal_recepcion($idRecepcionUnidad)
+            : null;
+
+        RecepcionMineralData::upsert_guia_entrada_progresiva([
+            'id_recepcion_unidad' => $idRecepcionUnidad,
+            'id_empleado_registro' => $idEmpleado,
+            'emisor' => $emisor,
+            'id_proveedor_emisor' => $idProveedorEmisor,
+            'id_cliente_emisor' => $idClienteEmisor,
+            'id_punto_origen' => $idPuntoOrigen,
+            'guia_remitente' => $guiaRemitente !== null ? (string) $guiaRemitente : null,
+            'guia_transportista' => $guiaTransportista !== null ? (string) $guiaTransportista : null,
+            'id_lote_mineral' => $idLoteMineral,
+            'id_particion_lote_mineral' => $idParticion,
+        ]);
+    }
+
+    /**
+     * Asignar o cambiar el `tipo_ingreso` de una recepción de unidad desde balanza
+     * y opcionalmente vincularla a un despacho disponible.
+     */
+    public static function actualizar_tipo_ingreso(int $id, string $tipoIngreso, ?int $idDespacho = null): array
+    {
+        $recepcion = RecepcionUnidad::find($id);
+        if (! $recepcion) {
+            return ApiResponse::error('No se encontró el registro de recepción.', 404);
+        }
+
+        if ($tipoIngreso === 'Despacho de Mineral') {
+            if ($idDespacho === null || $idDespacho <= 0) {
+                return ApiResponse::error('Debe seleccionar un despacho disponible.', 422);
+            }
+            $despacho = RecepcionMineralData::get_despacho_by_id($idDespacho);
+            if (! $despacho || (bool) $despacho->es_anulado || (bool) $despacho->esta_finalizado) {
+                return ApiResponse::error('El despacho seleccionado no está disponible (anulado o finalizado).', 422);
+            }
+            $recepcion->tipo_ingreso = $tipoIngreso;
+            $recepcion->id_despacho = $idDespacho;
+        } else {
+            $recepcion->tipo_ingreso = $tipoIngreso;
+            $recepcion->id_despacho = null;
+        }
+
+        $recepcion->save();
+
+        $updated = RecepcionMineralData::get_recepcion_by_id_with_lotes($id);
+
+        return ApiResponse::success($updated, 'Tipo de ingreso actualizado correctamente.');
+    }
+
+    /**
+     * Listar despachos disponibles (no anulados y no finalizados) con sus detalles.
+     */
+    public static function get_despachos_disponibles(): array
+    {
+        $data = RecepcionMineralData::get_despachos_disponibles();
+
+        return ApiResponse::success($data, 'Despachos disponibles obtenidos correctamente.');
+    }
+
+    /**
+     * Agregar una carga (`distribucion_detalle`) de despacho a una unidad en balanza.
+     * Opcionalmente registra y confirma de inmediato el `peso_tara` inicial.
+     */
+    public static function agregar_carga_despacho(
+        int $idRecepcionUnidad,
+        int $idDespachoDetalle,
+        ?float $pesoTomado = null,
+        ?float $pesoTara = null,
+        ?string $observaciones = null,
+    ): array {
+        $recepcion = RecepcionUnidad::find($idRecepcionUnidad);
+        if (! $recepcion) {
+            return ApiResponse::error('No se encontró la unidad de recepción.', 404);
+        }
+        if ($recepcion->tipo_ingreso !== 'Despacho de Mineral') {
+            return ApiResponse::error('La unidad no es de tipo Despacho de Mineral.', 422);
+        }
+
+        $detalleDespacho = RecepcionMineralData::get_despacho_detalle_by_id($idDespachoDetalle);
+        if (! $detalleDespacho) {
+            return ApiResponse::error('No se encontró el ítem de despacho seleccionado.', 404);
+        }
+
+        if ($recepcion->id_despacho !== null && (int) $recepcion->id_despacho !== (int) $detalleDespacho->id_despacho) {
+            return ApiResponse::error('El ítem seleccionado no pertenece al despacho asignado a esta unidad.', 422);
+        }
+
+        $despacho = RecepcionMineralData::get_despacho_by_id((int) $detalleDespacho->id_despacho);
+        if (! $despacho || (bool) $despacho->es_anulado || (bool) $despacho->esta_finalizado) {
+            return ApiResponse::error('El despacho asociado está anulado o finalizado.', 422);
+        }
+
+        if ($pesoTara !== null && $pesoTara <= 0) {
+            return ApiResponse::error('El peso tara debe ser mayor a cero.', 422);
+        }
+
+        $idDetalle = DB::transaction(static function () use (
+            $recepcion,
+            $idRecepcionUnidad,
+            $idDespachoDetalle,
+            $detalleDespacho,
+            $pesoTomado,
+            $pesoTara,
+            $observaciones,
+        ): int {
+            if ($recepcion->id_despacho === null) {
+                $recepcion->id_despacho = (int) $detalleDespacho->id_despacho;
+                $recepcion->save();
+            }
+
+            $payload = [
+                'id_recepcion_unidad' => $idRecepcionUnidad,
+                'id_despacho_detalle' => $idDespachoDetalle,
+                'id_ticket_balanza' => null,
+                'peso_tomado' => $pesoTomado !== null ? round($pesoTomado, 6) : 0,
+                'peso_tara' => $pesoTara !== null ? round($pesoTara, 6) : 0,
+                'fecha_hora_peso_tara' => $pesoTara !== null ? now()->toDateTimeString() : null,
+                'peso_tara_confirmado' => $pesoTara !== null ? 1 : 0,
+                'peso_bruto' => 0,
+                'fecha_hora_peso_bruto' => null,
+                'peso_bruto_confirmado' => 0,
+                'peso_neto' => 0,
+                'observaciones' => $observaciones !== null && trim($observaciones) !== '' ? trim($observaciones) : null,
+            ];
+
+            $nuevoId = RecepcionMineralData::crear_distribucion_detalle($payload);
+
+            if ($pesoTara !== null) {
+                self::liberar_balanza();
+            }
+
+            return $nuevoId;
+        });
+
+        $creado = RecepcionMineralData::get_distribucion_detalle_by_id($idDetalle);
+
+        return ApiResponse::success($creado, 'Carga de despacho agregada correctamente.');
+    }
+
+    /**
+     * Registrar y confirmar el peso tara de una carga de despacho en balanza.
+     */
+    public static function registrar_peso_tara_despacho(
+        int $idDetalle,
+        float $pesoTara,
+        ?string $observaciones = null,
+    ): array {
+        if ($pesoTara <= 0) {
+            return ApiResponse::error('El peso tara debe ser mayor a cero.', 422);
+        }
+
+        $detalle = RecepcionMineralData::get_distribucion_detalle_raw($idDetalle);
+        if (! $detalle) {
+            return ApiResponse::error('No se encontró la carga de despacho.', 404);
+        }
+
+        $update = [
+            'peso_tara' => round($pesoTara, 6),
+            'fecha_hora_peso_tara' => now()->toDateTimeString(),
+            'peso_tara_confirmado' => 1,
+        ];
+
+        if ($observaciones !== null) {
+            $update['observaciones'] = trim($observaciones) !== '' ? trim($observaciones) : null;
+        }
+
+        // Si ya había un peso bruto registrado, recalcular o resetear según validez.
+        $brutoActual = $detalle->peso_bruto !== null ? (float) $detalle->peso_bruto : 0.0;
+        if ($brutoActual > 0) {
+            if ($brutoActual > $pesoTara && (bool) $detalle->peso_bruto_confirmado) {
+                $neto = round($brutoActual - $pesoTara, 6);
+                $update['peso_neto'] = $neto;
+                $update['peso_tomado'] = $neto;
+            } elseif ($brutoActual <= $pesoTara) {
+                $update['peso_bruto'] = 0;
+                $update['fecha_hora_peso_bruto'] = null;
+                $update['peso_bruto_confirmado'] = 0;
+                $update['peso_neto'] = 0;
+            }
+        }
+
+        DB::transaction(static function () use ($idDetalle, $update): void {
+            RecepcionMineralData::actualizar_distribucion_detalle($idDetalle, $update);
+            self::liberar_balanza();
+        });
+
+        $actualizado = RecepcionMineralData::get_distribucion_detalle_by_id($idDetalle);
+
+        return ApiResponse::success($actualizado, 'Peso tara confirmado correctamente.');
+    }
+
+    /**
+     * Registrar y confirmar el peso bruto de una carga de despacho en balanza.
+     * Calcula `peso_neto = peso_bruto - peso_tara`, genera `ticket_balanza` si
+     * no tiene, confirma `peso_tomado = peso_neto` y libera la balanza.
+     */
+    public static function registrar_peso_bruto_despacho(
+        int $idDetalle,
+        float $pesoBruto,
+        ?string $observaciones = null,
+    ): array {
+        if ($pesoBruto <= 0) {
+            return ApiResponse::error('El peso bruto debe ser mayor a cero.', 422);
+        }
+
+        $detalle = RecepcionMineralData::get_distribucion_detalle_raw($idDetalle);
+        if (! $detalle) {
+            return ApiResponse::error('No se encontró la carga de despacho.', 404);
+        }
+
+        $pesoTara = $detalle->peso_tara !== null ? (float) $detalle->peso_tara : 0.0;
+        if ($pesoTara <= 0 || ! (bool) $detalle->peso_tara_confirmado) {
+            return ApiResponse::error('Debe registrar y confirmar primero el peso tara.', 422);
+        }
+
+        if ($pesoBruto <= $pesoTara) {
+            return ApiResponse::error('El peso bruto debe ser mayor que el peso tara.', 422);
+        }
+
+        $pesoNeto = round($pesoBruto - $pesoTara, 6);
+
+        DB::transaction(static function () use ($idDetalle, $detalle, $pesoBruto, $pesoNeto, $observaciones): void {
+            $update = [
+                'peso_bruto' => round($pesoBruto, 6),
+                'fecha_hora_peso_bruto' => now()->toDateTimeString(),
+                'peso_bruto_confirmado' => 1,
+                'peso_neto' => $pesoNeto,
+                'peso_tomado' => $pesoNeto,
+            ];
+
+            if ($observaciones !== null) {
+                $update['observaciones'] = trim($observaciones) !== '' ? trim($observaciones) : null;
+            }
+
+            if ($detalle->id_ticket_balanza === null) {
+                $update['id_ticket_balanza'] = RecepcionMineralData::crear_ticket_balanza()['id'];
+            }
+
+            RecepcionMineralData::actualizar_distribucion_detalle($idDetalle, $update);
+            self::liberar_balanza();
+        });
+
+        $actualizado = RecepcionMineralData::get_distribucion_detalle_by_id($idDetalle);
+
+        return ApiResponse::success($actualizado, 'Peso bruto confirmado y peso neto calculado correctamente.');
     }
 }

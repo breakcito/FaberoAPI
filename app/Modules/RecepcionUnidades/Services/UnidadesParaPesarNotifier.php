@@ -49,9 +49,9 @@ class UnidadesParaPesarNotifier
 
     /**
      * El origen se deduce de la propia unidad, no del módulo que la habilitó:
-     *  - sin programación        -> ingreso directo de una recepción,
-     *  - con distribución        -> programación de despacho,
-     *  - con programación y sin distribución -> programación de recepción.
+     *  - sin programación                     -> ingreso directo de una recepción,
+     *  - con despacho (`id_despacho`)         -> programación de despacho,
+     *  - con programación y sin despacho      -> programación de recepción.
      *
      * @param  array<string, mixed>  $recepcion
      */
@@ -63,9 +63,9 @@ class UnidadesParaPesarNotifier
             return OrigenUnidadParaPesar::Recepcion;
         }
 
-        $idDistribucion = $recepcion['id_distribucion'] ?? null;
+        $idDespacho = $recepcion['id_despacho'] ?? null;
 
-        return ($idDistribucion !== null && $idDistribucion !== '')
+        return ($idDespacho !== null && $idDespacho !== '')
             ? OrigenUnidadParaPesar::ProgramacionDespacho
             : OrigenUnidadParaPesar::ProgramacionRecepcion;
     }

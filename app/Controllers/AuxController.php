@@ -6,6 +6,7 @@ use App\Data\LotesMineralDisponiblesData;
 use App\Data\VehiculosData;
 use App\Modules\PlantasDestino\Services\PlantasDestinoService;
 use App\Modules\RecepcionUnidades\Data\RecepcionUnidadesData;
+use App\Services\ClientesService;
 use App\Services\ConductoresService;
 use App\Services\EmpleadosService;
 use App\Services\EmpresasService;
@@ -39,6 +40,40 @@ class AuxController extends Controller
         $result = EmpleadosService::get_empleados(
             id_empleado: $id_empleado,
             estado: $estado
+        );
+
+        return response()->json($result);
+    }
+
+    /**
+     * Obtener clientes con filtros opcionales
+     */
+    public function get_clientes(Request $request): JsonResponse
+    {
+        $id_cliente = $request->filled('id_cliente') ? (int) $request->input('id_cliente') : null;
+        $estado_val = $request->input('estado');
+        $estado = $estado_val ? EstadoBase::tryFrom((string) $estado_val) : null;
+
+        $parseBool = static function (Request $req, string $key): ?bool {
+            if (! $req->has($key) || $req->query($key) === '' || $req->query($key) === null) {
+                return null;
+            }
+
+            return filter_var($req->query($key), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        };
+
+        $para_venta_mineral = $parseBool($request, 'para_venta_mineral');
+        $con_cuentas = $parseBool($request, 'con_cuentas');
+        $con_puntos_llegada = $parseBool($request, 'con_puntos_llegada');
+        $busqueda = $request->filled('busqueda') ? (string) $request->query('busqueda') : null;
+
+        $result = ClientesService::get_clientes(
+            id_cliente: $id_cliente,
+            estado: $estado,
+            para_venta_mineral: $para_venta_mineral,
+            busqueda: $busqueda,
+            con_cuentas: $con_cuentas,
+            con_puntos_llegada: $con_puntos_llegada,
         );
 
         return response()->json($result);

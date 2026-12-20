@@ -40,7 +40,7 @@ class PerfilData
         LEFT JOIN cargo car ON car.id = emp.id_cargo
         LEFT JOIN area are ON are.id = emp.id_area
         LEFT JOIN empresa em ON em.id = emp.id_empresa
-        LEFT JOIN planta_destino pd ON pd.id = usu.id_cliente
+        LEFT JOIN cliente pd ON pd.id = usu.id_cliente
         WHERE usu.id = :id_usuario
         ';
 

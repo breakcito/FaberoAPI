@@ -88,19 +88,19 @@ class ContabilidadVentaController extends Controller
         }
 
         $request->validate([
-            'id_planta_destino' => 'required|integer|exists:planta_destino,id',
+            'id_planta_destino' => 'required|integer|exists:cliente,id',
             'id_empresa' => 'nullable|integer',
-            'id_tipo_cambio' => 'required|integer|exists:tipo_cambio,id',
+            'id_tipo_cambio' => 'nullable|integer|exists:tipo_cambio,id',
+            'tipo_cambio_venta' => 'required|numeric|gt:0',
             'codigo_comprobante' => 'required|string|max:50',
             'fecha_emision' => 'required|date_format:Y-m-d',
             'detalles_ids' => 'required|array|min:1',
             'detalles_ids.*' => 'integer|exists:valorizacion_venta_detalle,id',
-            'monto_penalidad' => 'nullable|numeric|min:0',
-            'monto_flete' => 'nullable|numeric|min:0',
+            'descuento' => 'nullable|numeric|min:0',
             'percentaje_igv' => 'nullable|numeric|min:0|max:1',
             'porcentaje_detraccion' => 'nullable|numeric|min:0|max:1',
             'anticipos' => 'nullable|array',
-            'anticipos.*.id_anticipo_planta' => 'required_with:anticipos|integer|exists:anticipo_planta,id',
+            'anticipos.*.id_anticipo_planta' => 'required_with:anticipos|integer|exists:anticipo_cliente,id',
             'anticipos.*.monto_retirado' => 'required_with:anticipos|numeric|min:0.01',
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
@@ -113,11 +113,11 @@ class ContabilidadVentaController extends Controller
             'id_planta_destino',
             'id_empresa',
             'id_tipo_cambio',
+            'tipo_cambio_venta',
             'codigo_comprobante',
             'fecha_emision',
             'detalles_ids',
-            'monto_penalidad',
-            'monto_flete',
+            'descuento',
             'percentaje_igv',
             'porcentaje_detraccion',
             'anticipos',
@@ -160,6 +160,17 @@ class ContabilidadVentaController extends Controller
     }
 
     /**
+     * Marcar manualmente un comprobante de venta como Pagado.
+     */
+    public function marcar_pagado(int $id): JsonResponse
+    {
+        $res = ContabilidadVentaService::marcar_pagado($id);
+        $status = ($res['success'] ?? false) ? 200 : 422;
+
+        return response()->json($res, $status);
+    }
+
+    /**
      * Listar pagos de un comprobante de venta.
      */
     public function listar_pagos(int $id): JsonResponse
@@ -173,14 +184,15 @@ class ContabilidadVentaController extends Controller
     public function registrar_pago(Request $request, int $id): JsonResponse
     {
         $request->validate([
-            'id_cuenta_bancaria_planta' => 'nullable|integer|exists:cuenta_bancaria_planta_destino,id',
-            'id_cuenta_bancaria_empresa' => 'nullable|integer|exists:cuenta_bancaria_empresa,id',
+            'id_cuenta_bancaria_planta' => 'nullable|integer|exists:cuenta_bancaria_cliente,id',
+            'id_cuenta_bancaria_empresa' => 'required|integer|exists:cuenta_bancaria_empresa,id',
             'es_para_detraccion' => 'required|boolean',
             'medio_pago' => 'required|string|in:Transferencia,Depósito,Efectivo',
             'monto_pagado' => 'required|numeric|min:0.01',
             'fecha_hora_pago' => 'required|date',
             'numero_operacion' => 'nullable|string|max:50',
             'observacion' => 'nullable|string|max:500',
+            'marcar_como_pagado' => 'nullable|boolean',
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
         ]);
@@ -197,6 +209,7 @@ class ContabilidadVentaController extends Controller
             'fecha_hora_pago',
             'numero_operacion',
             'observacion',
+            'marcar_como_pagado',
         ]);
         $payload['id_empleado_registro'] = (int) $idEmpleado;
 

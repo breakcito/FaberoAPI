@@ -24,10 +24,16 @@ class ComprobanteNotaController extends Controller
     {
         $request->validate([
             'tipo' => 'required|string|in:Credito,Debito',
-            'monto' => 'required|numeric|gt:0',
+            'monto' => 'nullable|numeric|min:0',
             'codigo_nota' => 'nullable|string|max:50',
             'motivo' => 'required|string|max:50',
+            'sentido' => 'nullable|string|in:Aumento en el valor,Descuento en el valor',
             'fecha_emision' => 'required|date_format:Y-m-d',
+            'serie' => 'nullable|string|max:10',
+            'numero' => 'nullable|string|max:20',
+            'fecha_emision_comprobante' => 'nullable|date_format:Y-m-d',
+            'tipo_cambio_venta' => 'nullable|numeric|gt:0',
+            'motivo_refacturacion' => 'nullable|string|max:500',
             'documentos' => 'nullable|array',
             'documentos.*' => 'file',
         ]);
@@ -37,10 +43,16 @@ class ComprobanteNotaController extends Controller
 
         $payload = [
             'tipo' => (string) $request->input('tipo'),
-            'monto' => (float) $request->input('monto'),
+            'monto' => $request->filled('monto') ? (float) $request->input('monto') : 0.0,
             'codigo_nota' => $request->input('codigo_nota'),
             'motivo' => (string) $request->input('motivo'),
+            'sentido' => $request->input('sentido'),
             'fecha_emision' => (string) $request->input('fecha_emision'),
+            'serie' => $request->input('serie'),
+            'numero' => $request->input('numero'),
+            'fecha_emision_comprobante' => $request->input('fecha_emision_comprobante'),
+            'tipo_cambio_venta' => $request->filled('tipo_cambio_venta') ? (float) $request->input('tipo_cambio_venta') : null,
+            'motivo_refacturacion' => $request->input('motivo_refacturacion'),
             'id_empleado_registro' => (int) $idEmpleado,
         ];
 

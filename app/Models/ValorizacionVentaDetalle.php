@@ -60,6 +60,6 @@ class ValorizacionVentaDetalle extends Model
 
     public function condicionComercial(): BelongsTo
     {
-        return $this->belongsTo(CondicionComercialPlanta::class, 'id_condicion_comercial');
+        return $this->belongsTo(CondicionComercialCliente::class, 'id_condicion_comercial');
     }
 }

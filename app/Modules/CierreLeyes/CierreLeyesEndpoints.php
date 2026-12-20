@@ -14,6 +14,7 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::post('/analisis/{idAnalisis}/documentos', 'subir_documentos_analisis');
         Route::delete('/analisis/{idAnalisis}', 'eliminar_analisis');
         Route::post('/lotes/{idLote}/cerrar', 'confirmar_lote');
+        Route::put('/lotes/{idLote}/fecha-muestreo', 'actualizar_fecha_muestreo_lote');
 
         // Muestras externas
         Route::get('/muestras-externas', 'get_muestras_externas');

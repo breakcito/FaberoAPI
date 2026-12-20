@@ -4,102 +4,158 @@ namespace App\Modules\GuiasPrimerTramo\Data;
 
 use App\Data\LotesMineralDisponiblesData;
 use App\Shared\Enums\_Generic\EstadoBase;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class GuiasPrimerTramoData
 {
     /**
-     * Obtener listado de guías de primer tramo filtradas por sucursal.
+     * Proyección base SELECT + JOINs unificados sobre `guia` y `recepcion_unidad`.
+     */
+    private static function base_select_sql(): string
+    {
+        return '
+        SELECT
+            g.id,
+            g.id_empleado_registro,
+            g.id_recepcion_unidad,
+            g.id_punto_origen,
+            po.direccion AS punto_origen_direccion,
+            g.id_punto_destino,
+            pd.direccion AS punto_destino_direccion,
+            g.momento,
+            g.emisor,
+            g.id_empresa_emisora,
+            emp.razon_social AS empresa_emisora_razon_social,
+            g.id_cliente_emisor,
+            cl.razon_social AS cliente_razon_social,
+            cl.ruc AS cliente_documento,
+            cl.correo AS cliente_correo,
+            g.id_proveedor_emisor,
+            g.id_proveedor_emisor AS id_proveedor,
+            p.razon_social AS proveedor_razon_social,
+            IFNULL(p.ruc, p.dni) AS proveedor_documento,
+            p.correo AS proveedor_correo,
+            g.id_concesion,
+            c.nombre AS concesion_nombre,
+            ru.id_sucursal,
+            suc.nombre AS sucursal_nombre,
+            ru.id_conductor,
+            NULLIF(TRIM(CONCAT_WS(" ", cd.nombre, cd.apellido)), "") AS conductor_nombre,
+            cd.dni AS conductor_dni,
+            cd.numero_licencia AS conductor_licencia,
+            ru.id_vehiculo,
+            v.placa AS vehiculo_placa,
+            ru.id_empresa_transporte,
+            et.razon_social AS empresa_transporte_razon_social,
+            ru.id_vehiculo_carreta,
+            vc.placa AS vehiculo_carreta_placa,
+            vc.id_empresa_transporte AS id_empresa_transporte_carreta,
+            etc.razon_social AS empresa_transporte_carreta_razon_social,
+            g.motivo_traslado,
+            NULL AS condicion_ingreso,
+            g.fecha_inicio_traslado,
+            g.fecha_emision,
+            g.fecha_en_planta,
+            g.guia_remitente,
+            g.guia_transportista,
+            g.sin_guia_transportista,
+            g.documentos,
+            g.con_no_conformidad,
+            g.peso_guia_remision,
+            g.peso_vehicular_total,
+            g.estado,
+            g.created_at
+        FROM guia g
+        LEFT JOIN recepcion_unidad ru ON ru.id = g.id_recepcion_unidad
+        LEFT JOIN sucursal suc ON suc.id = ru.id_sucursal
+        LEFT JOIN proveedor p ON p.id = g.id_proveedor_emisor
+        LEFT JOIN cliente cl ON cl.id = g.id_cliente_emisor
+        LEFT JOIN empresa emp ON emp.id = g.id_empresa_emisora
+        LEFT JOIN concesion c ON c.id = g.id_concesion
+        LEFT JOIN conductor cd ON cd.id = ru.id_conductor
+        LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
+        LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
+        LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
+        LEFT JOIN empresa_transporte etc ON etc.id = vc.id_empresa_transporte
+        LEFT JOIN punto_guia po ON po.id = g.id_punto_origen
+        LEFT JOIN punto_guia pd ON pd.id = g.id_punto_destino
+        ';
+    }
+
+    /**
+     * Normaliza tipos de una fila de `guia` y adjunta sus lotes.
+     */
+    private static function hydrate_guia_row(object $row): void
+    {
+        $row->documentos = isset($row->documentos) ? json_decode($row->documentos, true) ?? [] : [];
+        $row->log_cambios = [];
+        $row->sin_guia_transportista = (bool) $row->sin_guia_transportista;
+        $row->con_no_conformidad = (bool) ($row->con_no_conformidad ?? false);
+        $row->peso_guia_remision = $row->peso_guia_remision !== null ? (float) $row->peso_guia_remision : 0.0;
+        $row->peso_vehicular_total = $row->peso_vehicular_total !== null ? (float) $row->peso_vehicular_total : 0.0;
+        $row->id_recepcion_unidad = $row->id_recepcion_unidad !== null ? (int) $row->id_recepcion_unidad : null;
+        $row->id_empleado_registro = $row->id_empleado_registro !== null ? (int) $row->id_empleado_registro : null;
+        $row->id_punto_origen = $row->id_punto_origen !== null ? (int) $row->id_punto_origen : null;
+        $row->id_punto_destino = $row->id_punto_destino !== null ? (int) $row->id_punto_destino : null;
+        $row->id_empresa_emisora = $row->id_empresa_emisora !== null ? (int) $row->id_empresa_emisora : null;
+        $row->id_cliente_emisor = $row->id_cliente_emisor !== null ? (int) $row->id_cliente_emisor : null;
+        $row->id_proveedor_emisor = $row->id_proveedor_emisor !== null ? (int) $row->id_proveedor_emisor : null;
+        $row->id_proveedor = $row->id_proveedor !== null ? (int) $row->id_proveedor : null;
+        $row->id_concesion = $row->id_concesion !== null ? (int) $row->id_concesion : null;
+        $row->id_sucursal = $row->id_sucursal !== null ? (int) $row->id_sucursal : null;
+        $row->id_conductor = $row->id_conductor !== null ? (int) $row->id_conductor : null;
+        $row->id_vehiculo = $row->id_vehiculo !== null ? (int) $row->id_vehiculo : null;
+        $row->id_empresa_transporte = $row->id_empresa_transporte !== null ? (int) $row->id_empresa_transporte : null;
+        $row->id_vehiculo_carreta = $row->id_vehiculo_carreta !== null ? (int) $row->id_vehiculo_carreta : null;
+        $row->id_empresa_transporte_carreta = $row->id_empresa_transporte_carreta !== null ? (int) $row->id_empresa_transporte_carreta : null;
+        $row->lotes = self::get_lotes_guia((int) $row->id);
+    }
+
+    /**
+     * Obtener listado de guías filtradas por sucursal (vía `recepcion_unidad`).
      */
     public static function get_guias(array $filters): array
     {
-        $sql = '
-        SELECT
-            gpt.id,
-            gpt.id_sucursal,
-            suc.nombre AS sucursal_nombre,
-            gpt.id_proveedor,
-            p.razon_social AS proveedor_razon_social,
-            IFNULL(p.ruc, p.dni) AS proveedor_documento,
-            gpt.id_concesion,
-            c.nombre AS concesion_nombre,
-            gpt.id_conductor,
-            CONCAT(cd.nombre, " ", cd.apellido) AS conductor_nombre,
-            cd.dni AS conductor_dni,
-            cd.numero_licencia AS conductor_licencia,
-            gpt.id_vehiculo,
-            v.placa AS vehiculo_placa,
-            gpt.id_empresa_transporte,
-            et.razon_social AS empresa_transporte_razon_social,
-            gpt.id_vehiculo_carreta,
-            vc.placa AS vehiculo_carreta_placa,
-            gpt.id_empresa_transporte_carreta,
-            etc.razon_social AS empresa_transporte_carreta_razon_social,
-            gpt.motivo_traslado,
-            gpt.condicion_ingreso,
-            gpt.fecha_inicio_traslado,
-            gpt.fecha_emision,
-            gpt.fecha_en_planta,
-            gpt.guia_remitente,
-            gpt.guia_transportista,
-            gpt.sin_guia_transportista,
-            gpt.documentos,
-            gpt.id_recepcion_unidad,
-            gpt.con_no_conformidad,
-            gpt.peso_guia_remision,
-            gpt.peso_vehicular_total,
-            gpt.id_empleado_registro,
-            gpt.log_cambios,
-            gpt.estado,
-            gpt.created_at
-        FROM guia_primer_tramo gpt
-        INNER JOIN sucursal suc ON suc.id = gpt.id_sucursal
-        INNER JOIN proveedor p ON p.id = gpt.id_proveedor
-        LEFT JOIN concesion c ON c.id = gpt.id_concesion
-        INNER JOIN conductor cd ON cd.id = gpt.id_conductor
-        INNER JOIN vehiculo v ON v.id = gpt.id_vehiculo
-        LEFT JOIN empresa_transporte et ON et.id = gpt.id_empresa_transporte
-        LEFT JOIN vehiculo vc ON vc.id = gpt.id_vehiculo_carreta
-        LEFT JOIN empresa_transporte etc ON etc.id = gpt.id_empresa_transporte_carreta
-        WHERE gpt.id_sucursal = :id_sucursal
-        ';
-
+        $sql = self::base_select_sql().' WHERE ru.id_sucursal = :id_sucursal';
         $params = ['id_sucursal' => (int) $filters['id_sucursal']];
 
         if (! empty($filters['id_proveedor'])) {
-            $sql .= ' AND gpt.id_proveedor = :id_proveedor';
+            $sql .= ' AND g.id_proveedor_emisor = :id_proveedor';
             $params['id_proveedor'] = (int) $filters['id_proveedor'];
         }
 
+        if (! empty($filters['momento'])) {
+            $sql .= ' AND g.momento = :momento';
+            $params['momento'] = $filters['momento'];
+        }
+
+        if (! empty($filters['emisor'])) {
+            $sql .= ' AND g.emisor = :emisor';
+            $params['emisor'] = $filters['emisor'];
+        }
+
         if (! empty($filters['fecha_inicio'])) {
-            $sql .= ' AND DATE(gpt.created_at) >= :fecha_inicio';
+            $sql .= ' AND DATE(g.created_at) >= :fecha_inicio';
             $params['fecha_inicio'] = $filters['fecha_inicio'];
         }
 
         if (! empty($filters['fecha_fin'])) {
-            $sql .= ' AND DATE(gpt.created_at) <= :fecha_fin';
+            $sql .= ' AND DATE(g.created_at) <= :fecha_fin';
             $params['fecha_fin'] = $filters['fecha_fin'];
         }
 
         if (! empty($filters['guia_remitente'])) {
-            $sql .= ' AND gpt.guia_remitente LIKE :guia_remitente';
+            $sql .= ' AND g.guia_remitente LIKE :guia_remitente';
             $params['guia_remitente'] = '%'.$filters['guia_remitente'].'%';
         }
 
-        $sql .= ' ORDER BY gpt.created_at DESC;';
+        $sql .= ' ORDER BY g.created_at DESC;';
 
         $rows = DB::select($sql, $params);
 
         foreach ($rows as $row) {
-            $row->documentos = isset($row->documentos) ? json_decode($row->documentos, true) ?? [] : [];
-            $row->log_cambios = isset($row->log_cambios) ? json_decode($row->log_cambios, true) ?? [] : [];
-            $row->sin_guia_transportista = (bool) $row->sin_guia_transportista;
-            $row->con_no_conformidad = (bool) ($row->con_no_conformidad ?? false);
-            $row->peso_guia_remision = $row->peso_guia_remision !== null ? (float) $row->peso_guia_remision : 0.0;
-            $row->peso_vehicular_total = $row->peso_vehicular_total !== null ? (float) $row->peso_vehicular_total : 0.0;
-            $row->id_recepcion_unidad = $row->id_recepcion_unidad !== null ? (int) $row->id_recepcion_unidad : null;
-            $row->id_empleado_registro = $row->id_empleado_registro !== null ? (int) $row->id_empleado_registro : null;
-            $row->lotes = self::get_lotes_guia((int) $row->id);
+            self::hydrate_guia_row($row);
         }
 
         return $rows;
@@ -110,50 +166,40 @@ class GuiasPrimerTramoData
      */
     public static function get_guia_by_id(int $id): ?array
     {
-        $sql = '
-        SELECT
-            gpt.*,
-            suc.nombre AS sucursal_nombre,
-            p.razon_social AS proveedor_razon_social,
-            IFNULL(p.ruc, p.dni) AS proveedor_documento,
-            c.nombre AS concesion_nombre,
-            CONCAT(cd.nombre, " ", cd.apellido) AS conductor_nombre,
-            cd.dni AS conductor_dni,
-            cd.numero_licencia AS conductor_licencia,
-            v.placa AS vehiculo_placa,
-            et.razon_social AS empresa_transporte_razon_social,
-            vc.placa AS vehiculo_carreta_placa,
-            etc.razon_social AS empresa_transporte_carreta_razon_social
-        FROM guia_primer_tramo gpt
-        INNER JOIN sucursal suc ON suc.id = gpt.id_sucursal
-        INNER JOIN proveedor p ON p.id = gpt.id_proveedor
-        LEFT JOIN concesion c ON c.id = gpt.id_concesion
-        INNER JOIN conductor cd ON cd.id = gpt.id_conductor
-        INNER JOIN vehiculo v ON v.id = gpt.id_vehiculo
-        LEFT JOIN empresa_transporte et ON et.id = gpt.id_empresa_transporte
-        LEFT JOIN vehiculo vc ON vc.id = gpt.id_vehiculo_carreta
-        LEFT JOIN empresa_transporte etc ON etc.id = gpt.id_empresa_transporte_carreta
-        WHERE gpt.id = :id
-        LIMIT 1
-        ';
-
+        $sql = self::base_select_sql().' WHERE g.id = :id LIMIT 1';
         $row = DB::selectOne($sql, ['id' => $id]);
 
         if (! $row) {
             return null;
         }
 
-        $row->documentos = isset($row->documentos) ? json_decode($row->documentos, true) ?? [] : [];
-        $row->log_cambios = isset($row->log_cambios) ? json_decode($row->log_cambios, true) ?? [] : [];
-        $row->sin_guia_transportista = (bool) $row->sin_guia_transportista;
-        $row->con_no_conformidad = (bool) ($row->con_no_conformidad ?? false);
-        $row->peso_guia_remision = $row->peso_guia_remision !== null ? (float) $row->peso_guia_remision : 0.0;
-        $row->peso_vehicular_total = $row->peso_vehicular_total !== null ? (float) $row->peso_vehicular_total : 0.0;
-        $row->id_recepcion_unidad = $row->id_recepcion_unidad !== null ? (int) $row->id_recepcion_unidad : null;
-        $row->id_empleado_registro = $row->id_empleado_registro !== null ? (int) $row->id_empleado_registro : null;
-        $row->lotes = self::get_lotes_guia($id);
+        self::hydrate_guia_row($row);
 
         return (array) $row;
+    }
+
+    /**
+     * Obtener el registro crudo de `guia` por id.
+     */
+    public static function get_guia_raw(int $id): ?object
+    {
+        return DB::table('guia')->where('id', $id)->first();
+    }
+
+    /**
+     * Insertar una fila en `guia` y devolver su id.
+     */
+    public static function insert_guia(array $values): int
+    {
+        return (int) DB::table('guia')->insertGetId($values);
+    }
+
+    /**
+     * Actualizar una fila en `guia`.
+     */
+    public static function update_guia(int $id, array $values): void
+    {
+        DB::table('guia')->where('id', $id)->update($values);
     }
 
     /**
@@ -164,7 +210,8 @@ class GuiasPrimerTramoData
         $sql = '
         SELECT
             lg.id,
-            lg.id_guia_primer_tramo,
+            lg.id_guia,
+            lg.id_guia AS id_guia_primer_tramo,
             lg.id_lote_mineral,
             lg.id_particion_lote_mineral,
             lg.created_at,
@@ -185,13 +232,15 @@ class GuiasPrimerTramoData
         FROM lote_guia lg
         LEFT JOIN lote_mineral lm ON lm.id = lg.id_lote_mineral
         LEFT JOIN particion_lote_mineral plm ON plm.id = lg.id_particion_lote_mineral
-        WHERE lg.id_guia_primer_tramo = :id_guia
+        WHERE lg.id_guia = :id_guia
         ORDER BY lg.id ASC
         ';
 
         $rows = DB::select($sql, ['id_guia' => $idGuia]);
 
         foreach ($rows as $row) {
+            $row->id_guia = (int) $row->id_guia;
+            $row->id_guia_primer_tramo = (int) $row->id_guia_primer_tramo;
             $row->peso_inicial = $row->peso_inicial !== null ? (float) $row->peso_inicial : null;
             $row->peso_final = $row->peso_final !== null ? (float) $row->peso_final : null;
             $row->peso_neto = $row->peso_neto !== null ? (float) $row->peso_neto : null;
@@ -205,27 +254,201 @@ class GuiasPrimerTramoData
     }
 
     /**
+     * Filas crudas de `lote_guia` para una guía.
+     */
+    public static function get_lotes_guia_raw(int $idGuia): Collection
+    {
+        return DB::table('lote_guia')->where('id_guia', $idGuia)->get();
+    }
+
+    /**
+     * Insertar múltiples filas en `lote_guia`.
+     */
+    public static function insert_lotes_guia(array $rows): void
+    {
+        DB::table('lote_guia')->insert($rows);
+    }
+
+    /**
+     * Actualizar una fila de `lote_guia`.
+     */
+    public static function update_lote_guia(int $id, array $values): void
+    {
+        DB::table('lote_guia')->where('id', $id)->update($values);
+    }
+
+    /**
+     * Eliminar una fila de `lote_guia`.
+     */
+    public static function delete_lote_guia(int $id): void
+    {
+        DB::table('lote_guia')->where('id', $id)->delete();
+    }
+
+    /**
+     * Busca una fila existente de `lote_guia` para una guía e item dado.
+     */
+    public static function get_lote_guia_existente(int $idGuia, ?int $idLoteMineral, ?int $idParticion): ?object
+    {
+        return DB::table('lote_guia')
+            ->where('id_guia', $idGuia)
+            ->where(function ($q) use ($idLoteMineral, $idParticion) {
+                if ($idParticion !== null) {
+                    $q->where('id_particion_lote_mineral', $idParticion);
+                } else {
+                    $q->where('id_lote_mineral', $idLoteMineral)
+                        ->whereNull('id_particion_lote_mineral');
+                }
+            })
+            ->first();
+    }
+
+    /**
+     * Verifica si un lote o partición ya está asociado a una guía.
+     */
+    public static function existe_lote_en_guia(int $idGuia, ?int $idLoteMineral, ?int $idParticion): bool
+    {
+        $query = DB::table('lote_guia')->where('id_guia', $idGuia);
+
+        if ($idParticion !== null) {
+            $query->where('id_particion_lote_mineral', $idParticion);
+        } else {
+            $query->where('id_lote_mineral', $idLoteMineral)
+                ->whereNull('id_particion_lote_mineral');
+        }
+
+        return $query->exists();
+    }
+
+    /**
+     * Obtener un lote_mineral crudo por id.
+     */
+    public static function get_lote_mineral_raw(int $id): ?object
+    {
+        return DB::table('lote_mineral')->where('id', $id)->first();
+    }
+
+    /**
+     * Verificar si un lote_mineral existe y está activo.
+     */
+    public static function lote_mineral_activo_exists(int $id): bool
+    {
+        return DB::table('lote_mineral')
+            ->where('id', $id)
+            ->where('estado', EstadoBase::Activo->value)
+            ->exists();
+    }
+
+    /**
+     * Obtener una partición cruda por id.
+     */
+    public static function get_particion_raw(int $id): ?object
+    {
+        return DB::table('particion_lote_mineral')->where('id', $id)->first();
+    }
+
+    /**
+     * Verificar si una partición existe y está activa.
+     */
+    public static function particion_activa_exists(int $id): bool
+    {
+        return DB::table('particion_lote_mineral')
+            ->where('id', $id)
+            ->where('estado', EstadoBase::Activo->value)
+            ->exists();
+    }
+
+    /**
+     * Obtener el proveedor minero heredado y correlativo de una partición.
+     */
+    public static function get_particion_con_proveedor(int $idParticion): ?object
+    {
+        return DB::table('particion_lote_mineral as plm')
+            ->join('lote_mineral as lm', 'lm.id', '=', 'plm.id_lote_mineral')
+            ->select('lm.id_proveedor_minero', 'plm.correlativo')
+            ->where('plm.id', $idParticion)
+            ->first();
+    }
+
+    /**
+     * Obtener la razón social de un proveedor.
+     */
+    public static function get_proveedor_razon_social(int $idProveedor): ?string
+    {
+        $row = DB::table('proveedor')->select('razon_social')->where('id', $idProveedor)->first();
+
+        return $row && $row->razon_social ? (string) $row->razon_social : null;
+    }
+
+    /**
+     * Buscar guía activa duplicada por combinación exacta (remitente + transportista/sin_transportista).
+     */
+    public static function buscar_duplicado_combinacion(
+        string $guiaRemitente,
+        ?string $guiaTransportista,
+        bool $sinGuiaTransportista,
+        ?int $idExcluir = null
+    ): ?object {
+        $query = DB::table('guia')
+            ->where('estado', EstadoBase::Activo->value)
+            ->where('guia_remitente', $guiaRemitente);
+
+        if ($sinGuiaTransportista || $guiaTransportista === null || trim($guiaTransportista) === '') {
+            $query->where(function ($q) {
+                $q->whereNull('guia_transportista')
+                    ->orWhere('guia_transportista', '');
+            });
+        } else {
+            $query->where('guia_transportista', $guiaTransportista);
+        }
+
+        if ($idExcluir !== null) {
+            $query->where('id', '<>', $idExcluir);
+        }
+
+        return $query->first();
+    }
+
+    /**
+     * Buscar guía activa duplicada por `guia_remitente`.
+     */
+    public static function buscar_duplicado_remitente(string $guiaRemitente, ?int $idExcluir = null): ?object
+    {
+        $query = DB::table('guia')
+            ->where('estado', EstadoBase::Activo->value)
+            ->where('guia_remitente', $guiaRemitente);
+
+        if ($idExcluir !== null) {
+            $query->where('id', '<>', $idExcluir);
+        }
+
+        return $query->first();
+    }
+
+    /**
+     * Buscar guía activa duplicada por `guia_transportista`.
+     */
+    public static function buscar_duplicado_transportista(string $guiaTransportista, ?int $idExcluir = null): ?object
+    {
+        $query = DB::table('guia')
+            ->where('estado', EstadoBase::Activo->value)
+            ->where('guia_transportista', trim($guiaTransportista));
+
+        if ($idExcluir !== null) {
+            $query->where('id', '<>', $idExcluir);
+        }
+
+        return $query->first();
+    }
+
+    /**
      * Unidades (recepciones de unidad) que todavía tienen items de mineral
-     * pendientes de asociar a una guía de primer tramo.
-     *
-     * Se consideran pendientes los lotes sin particionar y las particiones que
-     * todavía no están en `lote_guia`.
-     *
-     * Cada unidad se devuelve UNA sola vez. Para resolver a qué unidad
-     * pertenece cada item se usa la UNIDAD RESUELTA
-     * (`LotesMineralDisponiblesData::join_unidad_particion_resuelta()`):
-     *  - Lote normal: la unidad del propio lote.
-     *  - Partición: su propia recepción; si esa recepción es una copia exacta
-     *    de la unidad del LOTE PADRE (mismo vehículo y misma fecha de
-     *    ingreso), la partición pertenece al viaje del padre y se atribuye a
-     *    la unidad real del padre. Si el operador la envió a otro vehículo,
-     *    es un viaje propio y se mantiene su unidad.
+     * pendientes de asociar a una guía.
      *
      * @return array<int, array{id: int, placa: ?string, fecha_hora_ingreso: ?string}>
      */
     public static function get_unidades_disponibles(?int $idSucursal = null): array
     {
-        // Rama 1: lotes NORMALES (sin partición) pendientes de guía.
         $sqlLotes = '
         SELECT DISTINCT
             r.id,
@@ -240,15 +463,6 @@ class GuiasPrimerTramoData
           AND r.es_recepcion_ficticia = 0
         ';
 
-        // Rama 2: particiones pendientes de guía.
-        // La unidad es la UNIDAD RESUELTA de la partición: su propia
-        // recepción, salvo que sea una copia exacta de la unidad del lote
-        // padre (mismo vehículo y misma fecha de ingreso), en cuyo caso
-        // pertenece al viaje del padre.
-        // No se filtra `es_recepcion_ficticia = 0`: una partición pesada en
-        // OTRO vehículo es un viaje propio y su unidad (ficticia) debe
-        // listarse. Las ficticias que son copia exacta del padre se
-        // resuelven a la unidad real del padre, así que no duplican placa.
         $sqlParticiones = '
         SELECT DISTINCT
             ru.id,
@@ -265,8 +479,6 @@ class GuiasPrimerTramoData
 
         $params = [];
         if ($idSucursal !== null) {
-            // Placeholders con nombres distintos en cada rama: PDO no admite
-            // repetir el mismo placeholder nombrado dentro de la misma consulta.
             $sqlLotes .= ' AND r.id_sucursal = :id_sucursal_lotes';
             $sqlParticiones .= ' AND ru.id_sucursal = :id_sucursal_particiones';
             $params['id_sucursal_lotes'] = $idSucursal;
@@ -282,9 +494,6 @@ class GuiasPrimerTramoData
         $vistos = [];
         foreach ($rows as $row) {
             $id = (int) $row->id;
-
-            // Salvaguarda: una unidad se lista una sola vez aunque llegue por
-            // varias ramas (lote normal + particiones del mismo viaje).
             if (isset($vistos[$id])) {
                 continue;
             }
@@ -301,17 +510,7 @@ class GuiasPrimerTramoData
     }
 
     /**
-     * Proveedores de la carga de una unidad (recepción de unidad) que aún
-     * tienen mineral PENDIENTE de guía.
-     *
-     * Un proveedor al que ya se le hizo la guía de todo su mineral de la
-     * unidad no debe volver a ofrecerse: no hay nada que guiar.
-     *
-     * La resolución de la CARGA de la unidad (lotes + particiones con su
-     * UNIDAD RESUELTA) vive en la capa compartida
-     * (`LotesMineralDisponiblesData::get_proveedores_carga_unidad_pendientes()`):
-     * es la misma que usan el Ticket de Ingreso Vehicular y la sincronización
-     * de guías, para que no se contradigan.
+     * Proveedores de la carga de una unidad que aún tienen mineral pendiente de guía.
      *
      * @return array<int, array{id_proveedor: int, razon_social: string, ruc: ?string}>
      */
@@ -321,32 +520,24 @@ class GuiasPrimerTramoData
     }
 
     /**
-     * Guías de primer tramo ACTIVAS de un proveedor dentro de una unidad.
+     * Guías ACTIVAS de un proveedor dentro de una unidad.
      *
-     * Una guía pertenece a una unidad si:
-     *  - su `id_recepcion_unidad` es esa unidad; o
-     *  - sus ítems (lote o partición) pertenecen a esa unidad. Para las
-     *    particiones se usa la UNIDAD RESUELTA (misma regla que el catálogo de
-     *    ítems: su propia recepción, salvo copia exacta de la del padre → el
-     *    viaje del padre).
-     *
-     * @param  int|null  $idExcluir  Guía a excluir (la que se está sincronizando).
      * @return array<int, array{id: int}>
      */
     public static function get_guias_activas_unidad_proveedor(int $idUnidad, int $idProveedor, ?int $idExcluir = null): array
     {
         $sql = '
         SELECT DISTINCT
-            gpt.id
-        FROM guia_primer_tramo gpt
-        LEFT JOIN lote_guia lg ON lg.id_guia_primer_tramo = gpt.id
+            g.id
+        FROM guia g
+        LEFT JOIN lote_guia lg ON lg.id_guia = g.id
         LEFT JOIN lote_mineral lm ON lm.id = lg.id_lote_mineral
         LEFT JOIN particion_lote_mineral plm ON plm.id = lg.id_particion_lote_mineral
         '.LotesMineralDisponiblesData::join_unidad_particion_resuelta('plm', 'unp', true).'
-        WHERE gpt.estado = :estado_guia_activo
-          AND gpt.id_proveedor = :id_proveedor
+        WHERE g.estado = :estado_guia_activo
+          AND g.id_proveedor_emisor = :id_proveedor
           AND (
-              gpt.id_recepcion_unidad = :id_unidad_guia
+              g.id_recepcion_unidad = :id_unidad_guia
               OR lm.id_recepcion_unidad = :id_unidad_lote
               OR unp.id_unidad_resuelta = :id_unidad_particion
           )
@@ -361,7 +552,7 @@ class GuiasPrimerTramoData
         ];
 
         if ($idExcluir !== null) {
-            $sql .= ' AND gpt.id <> :id_excluir';
+            $sql .= ' AND g.id <> :id_excluir';
             $params['id_excluir'] = $idExcluir;
         }
 
@@ -376,15 +567,16 @@ class GuiasPrimerTramoData
     }
 
     /**
-     * Obtener metadatos para los filtros de la página (proveedores, rango fechas disponibles).
+     * Obtener metadatos para los filtros de la página (proveedores según sucursal).
      */
     public static function get_filtros_metadata(int $idSucursal): array
     {
         $proveedores = DB::select('
             SELECT DISTINCT p.id, p.razon_social
-            FROM guia_primer_tramo gpt
-            INNER JOIN proveedor p ON p.id = gpt.id_proveedor
-            WHERE gpt.id_sucursal = :id_sucursal
+            FROM guia g
+            INNER JOIN recepcion_unidad ru ON ru.id = g.id_recepcion_unidad
+            INNER JOIN proveedor p ON p.id = g.id_proveedor_emisor
+            WHERE ru.id_sucursal = :id_sucursal
             ORDER BY p.razon_social ASC
         ', ['id_sucursal' => $idSucursal]);
 

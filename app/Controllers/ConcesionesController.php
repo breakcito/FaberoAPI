@@ -28,19 +28,21 @@ class ConcesionesController extends Controller
     public function crear_concesion(Request $request): JsonResponse
     {
         $request->validate([
-            'id_departamento' => 'required|integer|min:1',
-            'id_provincia' => 'required|integer|min:1',
-            'id_distrito' => 'required|integer|min:1',
-            'nombre' => 'required|string|max:255',
+            'id_departamento' => 'required|integer|exists:departamento,id',
+            'id_provincia' => 'required|integer|exists:provincia,id',
+            'id_distrito' => 'required|integer|exists:distrito,id',
+            'nombre' => 'required|string|max:64',
             'codigo_reinfo' => 'nullable|string|max:64',
+            'id_proveedor' => 'nullable|integer|exists:proveedor,id',
         ]);
 
         return response()->json(ConcesionesService::crear_concesion(
             (int) $request->id_departamento,
             (int) $request->id_provincia,
             (int) $request->id_distrito,
-            $request->nombre,
-            $request->codigo_reinfo
+            trim((string) $request->nombre),
+            $request->filled('codigo_reinfo') ? trim((string) $request->codigo_reinfo) : null,
+            $request->filled('id_proveedor') ? (int) $request->id_proveedor : null
         ));
     }
 

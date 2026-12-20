@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Data\ConcesionesData;
 use App\Shared\Responses\ApiResponse;
+use Illuminate\Support\Facades\DB;
 
 class ConcesionesService
 {
@@ -29,15 +30,24 @@ class ConcesionesService
         int $idProvincia,
         int $idDistrito,
         string $nombre,
-        ?string $codigoReinfo
+        ?string $codigoReinfo,
+        ?int $idProveedor = null
     ): array {
-        $id = ConcesionesData::crear_concesion(
-            $idDepartamento,
-            $idProvincia,
-            $idDistrito,
-            $nombre,
-            $codigoReinfo
-        );
+        $id = DB::transaction(function () use ($idDepartamento, $idProvincia, $idDistrito, $nombre, $codigoReinfo, $idProveedor): int {
+            $id = ConcesionesData::crear_concesion(
+                $idDepartamento,
+                $idProvincia,
+                $idDistrito,
+                $nombre,
+                $codigoReinfo
+            );
+
+            if ($idProveedor !== null && $idProveedor > 0) {
+                ConcesionesData::asociar_proveedor($id, $idProveedor);
+            }
+
+            return $id;
+        });
 
         $nuevaConcesion = ConcesionesData::get_concesion_by_id($id);
 

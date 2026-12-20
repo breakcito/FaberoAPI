@@ -13,6 +13,7 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::post('/', 'crear_despacho');
         Route::get('/{id}', 'get_despacho');
         Route::patch('/{id}/anular', 'anular_despacho');
+        Route::patch('/{id}/finalizar', 'finalizar_despacho');
 
         Route::post('/{id}/distribuciones', 'crear_distribucion');
         Route::patch('/distribuciones/{id}/confirmar', 'confirmar_distribucion');

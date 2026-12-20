@@ -15,6 +15,7 @@ class BlendingDetalle extends Model
         'id_blending',
         'id_lote_mineral',
         'id_reblending',
+        'numero_particion',
         'peso_actual',
         'peso_tomado',
         'created_at',

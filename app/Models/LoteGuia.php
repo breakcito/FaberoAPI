@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class LoteGuia extends Model
 {
@@ -22,4 +23,19 @@ class LoteGuia extends Model
         'log_cambios',
         'created_at',
     ];
+
+    public function guia(): BelongsTo
+    {
+        return $this->belongsTo(Guia::class, 'id_guia');
+    }
+
+    public function loteMineral(): BelongsTo
+    {
+        return $this->belongsTo(LoteMineral::class, 'id_lote_mineral');
+    }
+
+    public function particionLoteMineral(): BelongsTo
+    {
+        return $this->belongsTo(ParticionLoteMineral::class, 'id_particion_lote_mineral');
+    }
 }

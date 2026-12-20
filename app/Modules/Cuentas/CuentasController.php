@@ -60,7 +60,7 @@ class CuentasController extends Controller
             'id_rol' => 'nullable|exists:rol,id',
             'tipo' => 'required|in:Interno,Cliente',
             'id_empleado' => 'nullable|required_if:tipo,Interno|exists:empleado,id|unique:usuario,id_empleado',
-            'id_cliente' => 'nullable|required_if:tipo,Cliente|exists:planta_destino,id',
+            'id_cliente' => 'nullable|required_if:tipo,Cliente|exists:cliente,id',
             'codigo' => 'nullable|string|max:64|unique:usuario,codigo',
             'username' => 'required|string|max:64|unique:usuario,username',
             'password' => 'required|string|min:6|max:512',
@@ -112,7 +112,7 @@ class CuentasController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'id_rol' => 'nullable|exists:rol,id',
-            'id_cliente' => 'nullable|exists:planta_destino,id',
+            'id_cliente' => 'nullable|exists:cliente,id',
             'codigo' => [
                 'nullable',
                 'string',

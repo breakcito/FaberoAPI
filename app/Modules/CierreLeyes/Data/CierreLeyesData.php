@@ -26,6 +26,7 @@ class CierreLeyesData
                 lm.peso_final,
                 lm.peso_neto,
                 lm.tipo_mineral,
+                lm.fecha_muestreo,
                 lm.id_proveedor_minero,
                 pr.razon_social AS proveedor_razon_social,
                 lm.created_at
@@ -52,6 +53,9 @@ class CierreLeyesData
             $row->peso_inicial = $row->peso_inicial !== null ? (float) $row->peso_inicial : null;
             $row->peso_final = $row->peso_final !== null ? (float) $row->peso_final : null;
             $row->peso_neto = $row->peso_neto !== null ? (float) $row->peso_neto : null;
+            $row->fecha_muestreo = $row->fecha_muestreo !== null && trim((string) $row->fecha_muestreo) !== ''
+                ? substr(trim((string) $row->fecha_muestreo), 0, 10)
+                : null;
             $row->id_proveedor_minero = $row->id_proveedor_minero !== null ? (int) $row->id_proveedor_minero : null;
         }
 
@@ -76,6 +80,7 @@ class CierreLeyesData
                 lm.condicion_ingreso,
                 lm.peso_neto,
                 lm.tipo_mineral,
+                lm.fecha_muestreo,
                 lm.con_valor_comercial,
                 lm.id_proveedor_minero,
                 lm.created_at,
@@ -116,6 +121,9 @@ class CierreLeyesData
             $lote->id = (int) $lote->id;
             $lote->numero_correlativo = (int) $lote->numero_correlativo;
             $lote->peso_neto = $lote->peso_neto !== null ? (float) $lote->peso_neto : null;
+            $lote->fecha_muestreo = $lote->fecha_muestreo !== null && trim((string) $lote->fecha_muestreo) !== ''
+                ? substr(trim((string) $lote->fecha_muestreo), 0, 10)
+                : null;
             $lote->con_valor_comercial = $lote->con_valor_comercial !== null ? (bool) $lote->con_valor_comercial : null;
             $lote->id_proveedor_minero = $lote->id_proveedor_minero !== null ? (int) $lote->id_proveedor_minero : null;
 
@@ -675,6 +683,65 @@ class CierreLeyesData
         return DB::table('lote_mineral')->where('id', $idLote)->update([
             'con_valor_comercial' => $conValorComercial ? 1 : 0,
         ]) >= 0;
+    }
+
+    /**
+     * Actualizar la fecha de muestreo de un lote mineral y registrar el cambio en log_cambios.
+     *
+     * @return array{id: int, fecha_muestreo: string|null, actualizado: bool}|null
+     */
+    public static function actualizar_fecha_muestreo_lote(
+        int $idLote,
+        ?string $fechaMuestreo,
+        int $idEmpleado,
+        string $motivo = 'Actualización de fecha de muestreo'
+    ): ?array {
+        $lote = DB::table('lote_mineral')->where('id', $idLote)->lockForUpdate()->first();
+        if (! $lote) {
+            return null;
+        }
+
+        $fechaAnterior = $lote->fecha_muestreo !== null && trim((string) $lote->fecha_muestreo) !== ''
+            ? substr(trim((string) $lote->fecha_muestreo), 0, 10)
+            : null;
+
+        $fechaNueva = $fechaMuestreo !== null && trim($fechaMuestreo) !== ''
+            ? substr(trim($fechaMuestreo), 0, 10)
+            : null;
+
+        if ($fechaAnterior === $fechaNueva) {
+            return [
+                'id' => $idLote,
+                'fecha_muestreo' => $fechaNueva,
+                'actualizado' => false,
+            ];
+        }
+
+        $logActual = isset($lote->log_cambios)
+            ? (is_array($lote->log_cambios) ? $lote->log_cambios : (json_decode((string) $lote->log_cambios, true) ?? []))
+            : [];
+
+        $logActual[] = RES_CambiosLog::crear($idEmpleado, $motivo, [
+            [
+                'campo_bd' => 'fecha_muestreo',
+                'campo' => 'Fecha de muestreo',
+                'valor_anterior' => $fechaAnterior ?? '— (vacío)',
+                'valor_nuevo' => $fechaNueva ?? '— (vacío)',
+            ],
+        ]);
+
+        DB::table('lote_mineral')
+            ->where('id', $idLote)
+            ->update([
+                'fecha_muestreo' => $fechaNueva,
+                'log_cambios' => json_encode($logActual),
+            ]);
+
+        return [
+            'id' => $idLote,
+            'fecha_muestreo' => $fechaNueva,
+            'actualizado' => true,
+        ];
     }
 
     /**

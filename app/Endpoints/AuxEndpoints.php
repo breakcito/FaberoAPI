@@ -15,6 +15,9 @@ Route::middleware('auth.jwt.custom')->group(function () {
         // proveedores
         Route::get('/proveedores', [AuxController::class, 'get_proveedores']);
 
+        // clientes
+        Route::get('/clientes', [AuxController::class, 'get_clientes']);
+
         // empresas
         Route::get('/empresas', [AuxController::class, 'get_empresas']);
 

@@ -11,5 +11,6 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::post('/', 'crear');
         Route::match(['put', 'post'], '/{id}', 'editar');
         Route::post('/{id}/update', 'editar');
+        Route::post('/{id}/confirmar', 'confirmar');
     });
 });

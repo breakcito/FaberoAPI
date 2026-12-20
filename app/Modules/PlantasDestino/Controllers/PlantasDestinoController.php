@@ -13,7 +13,16 @@ class PlantasDestinoController
 {
     public function get_plantas(Request $request): JsonResponse
     {
-        return response()->json(PlantasDestinoService::get_plantas());
+        $paraVentaMineral = null;
+        if ($request->has('para_venta_mineral') && $request->query('para_venta_mineral') !== '' && $request->query('para_venta_mineral') !== null) {
+            $parsed = filter_var($request->query('para_venta_mineral'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            if ($parsed === null) {
+                return response()->json(ApiResponse::error('El filtro para_venta_mineral debe ser booleano'));
+            }
+            $paraVentaMineral = $parsed;
+        }
+
+        return response()->json(PlantasDestinoService::get_plantas($paraVentaMineral));
     }
 
     public function get_planta(Request $request, int|string $id): JsonResponse
@@ -29,6 +38,7 @@ class PlantasDestinoController
             'direccion' => 'nullable|string|max:255',
             'telefono' => 'nullable|string|max:50',
             'correo' => 'nullable|string|email|max:100',
+            'para_venta_mineral' => 'nullable|boolean',
         ]);
 
         if ($validator->fails()) {
@@ -42,7 +52,8 @@ class PlantasDestinoController
             razon_social: $v['razon_social'],
             direccion: $v['direccion'] ?? null,
             telefono: $v['telefono'] ?? null,
-            correo: $v['correo'] ?? null
+            correo: $v['correo'] ?? null,
+            para_venta_mineral: (bool) ($v['para_venta_mineral'] ?? false)
         ));
     }
 
@@ -54,6 +65,7 @@ class PlantasDestinoController
             'direccion' => 'nullable|string|max:255',
             'telefono' => 'nullable|string|max:50',
             'correo' => 'nullable|string|email|max:100',
+            'para_venta_mineral' => 'nullable|boolean',
         ]);
 
         if ($validator->fails()) {
@@ -68,7 +80,10 @@ class PlantasDestinoController
             razon_social: $v['razon_social'],
             direccion: $v['direccion'] ?? null,
             telefono: $v['telefono'] ?? null,
-            correo: $v['correo'] ?? null
+            correo: $v['correo'] ?? null,
+            para_venta_mineral: array_key_exists('para_venta_mineral', $v) && $v['para_venta_mineral'] !== null
+                ? (bool) $v['para_venta_mineral']
+                : null
         ));
     }
 
@@ -96,7 +111,7 @@ class PlantasDestinoController
     public function crear_punto_llegada(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'id_cliente' => 'required|integer|exists:planta_destino,id',
+            'id_cliente' => 'required|integer|exists:cliente,id',
             'id_departamento' => 'required|integer|exists:departamento,id',
             'id_provincia' => 'required|integer|exists:provincia,id',
             'id_distrito' => 'required|integer|exists:distrito,id',

@@ -8,6 +8,21 @@ use Illuminate\Http\Request;
 
 class ValidacionDistribucionController
 {
+    private static function jsonResponse(array $result): JsonResponse
+    {
+        $status = (int) ($result['http_status'] ?? 200);
+        unset($result['http_status']);
+
+        return response()->json($result, $status);
+    }
+
+    private static function getIdEmpleado(Request $request): int
+    {
+        $authUser = $request->attributes->get('auth_user');
+
+        return (int) ($authUser->id_empleado ?? $authUser->id_usuario ?? 0);
+    }
+
     public function get_lotes_pendientes(Request $request): JsonResponse
     {
         $filtros = [
@@ -16,22 +31,85 @@ class ValidacionDistribucionController
             'fecha_fin' => $request->query('fecha_fin'),
         ];
 
-        return response()->json(ValidacionDistribucionService::get_lotes_pendientes($filtros));
+        return self::jsonResponse(ValidacionDistribucionService::get_lotes_pendientes($filtros));
+    }
+
+    public function get_lote_detalle(int $idLote): JsonResponse
+    {
+        return self::jsonResponse(ValidacionDistribucionService::get_lote_detalle($idLote));
+    }
+
+    public function update_lote(Request $request, int $idLote): JsonResponse
+    {
+        $data = $request->validate([
+            'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'tipo_producto' => 'nullable|string|max:100',
+            'tipo_mineral' => 'nullable|string|max:100',
+            'numero_contacto' => 'nullable|string|max:50',
+            'observaciones' => 'nullable|string|max:2000',
+            'fecha_muestreo' => 'nullable|date',
+            'fecha_hora_peso_inicial' => 'nullable|date',
+            'fecha_hora_peso_final' => 'nullable|date',
+            'motivo' => 'nullable|string|max:500',
+            'recepcion' => 'nullable|array',
+            'recepcion.id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
+            'recepcion.id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
+            'recepcion.id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
+            'recepcion.id_conductor' => 'nullable|integer|exists:conductor,id',
+            'recepcion.fecha_hora_ingreso' => 'nullable|date',
+        ]);
+
+        return self::jsonResponse(ValidacionDistribucionService::update_lote(
+            $idLote,
+            $data,
+            self::getIdEmpleado($request)
+        ));
+    }
+
+    public function cambiar_correlativo_ticket_lote(Request $request, int $idLote): JsonResponse
+    {
+        $data = $request->validate([
+            'nuevo_numero_correlativo' => 'required|integer|min:1',
+            'motivo' => 'nullable|string|max:500',
+        ]);
+
+        return self::jsonResponse(ValidacionDistribucionService::cambiar_correlativo_ticket_lote(
+            $idLote,
+            (int) $data['nuevo_numero_correlativo'],
+            $data['motivo'] ?? null,
+            self::getIdEmpleado($request)
+        ));
+    }
+
+    public function cambiar_correlativo_ticket_particion(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate([
+            'nuevo_numero_correlativo' => 'required|integer|min:1',
+            'motivo' => 'nullable|string|max:500',
+        ]);
+
+        return self::jsonResponse(ValidacionDistribucionService::cambiar_correlativo_ticket_particion(
+            $id,
+            (int) $data['nuevo_numero_correlativo'],
+            $data['motivo'] ?? null,
+            self::getIdEmpleado($request)
+        ));
     }
 
     public function get_validar_lote(int $idLote): JsonResponse
     {
-        return response()->json(ValidacionDistribucionService::get_validar_lote($idLote));
+        return self::jsonResponse(ValidacionDistribucionService::get_validar_lote($idLote));
     }
 
     public function get_particiones(int $idLote): JsonResponse
     {
-        return response()->json(ValidacionDistribucionService::get_particiones($idLote));
+        return self::jsonResponse(ValidacionDistribucionService::get_particiones($idLote));
     }
 
     public function get_particion(int $id): JsonResponse
     {
-        return response()->json(ValidacionDistribucionService::get_particion($id));
+        return self::jsonResponse(ValidacionDistribucionService::get_particion($id));
     }
 
     public function crear_particion(Request $request, int $idLote): JsonResponse
@@ -47,15 +125,15 @@ class ValidacionDistribucionController
             'recepcion.id_conductor' => 'nullable|integer',
             'recepcion.id_sucursal' => 'nullable|integer',
             'recepcion.fecha_hora_ingreso' => 'nullable|date',
+            'recepcion.fecha_hora_salida' => 'nullable|date',
             'recepcion.id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
             'recepcion.id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
             'recepcion.id_tipo_vehiculo' => 'nullable|integer|exists:tipo_vehiculo,id',
         ]);
 
-        $authUser = $request->attributes->get('auth_user');
-        $data['id_empleado_registro'] = $authUser ? ($authUser->id_empleado ?? $authUser->id_usuario) : null;
+        $data['id_empleado_registro'] = self::getIdEmpleado($request);
 
-        return response()->json(ValidacionDistribucionService::crear_particion($idLote, $data));
+        return self::jsonResponse(ValidacionDistribucionService::crear_particion($idLote, $data));
     }
 
     public function registrar_peso_inicial(Request $request, int $id): JsonResponse
@@ -65,7 +143,7 @@ class ValidacionDistribucionController
             'fecha_hora_peso_inicial' => 'required|date',
         ]);
 
-        return response()->json(ValidacionDistribucionService::registrar_peso_inicial($id, $data));
+        return self::jsonResponse(ValidacionDistribucionService::registrar_peso_inicial($id, $data));
     }
 
     public function registrar_peso_final(Request $request, int $id): JsonResponse
@@ -75,7 +153,7 @@ class ValidacionDistribucionController
             'fecha_hora_peso_final' => 'required|date',
         ]);
 
-        return response()->json(ValidacionDistribucionService::registrar_peso_final($id, $data));
+        return self::jsonResponse(ValidacionDistribucionService::registrar_peso_final($id, $data));
     }
 
     public function update_particion(Request $request, int $id): JsonResponse
@@ -88,8 +166,11 @@ class ValidacionDistribucionController
             'fecha_hora_peso_final' => 'nullable|date',
             'es_bloqueado' => 'nullable|boolean',
             'estado' => 'nullable|string|in:Activo,Inactivo,Eliminado',
+            'con_codigo_temporal' => 'nullable|boolean',
+            'muestreo_confirmado' => 'nullable|boolean',
             'recepcion' => 'nullable|array',
             'recepcion.id_vehiculo' => 'nullable|integer',
+            'recepcion.id_vehiculo_carreta' => 'nullable|integer',
             'recepcion.id_conductor' => 'nullable|integer',
             'recepcion.id_sucursal' => 'nullable|integer',
             'recepcion.id_empresa_transporte' => 'nullable|integer',
@@ -98,41 +179,35 @@ class ValidacionDistribucionController
             'recepcion.fecha_hora_salida' => 'nullable|date',
         ]);
 
-        return response()->json(ValidacionDistribucionService::update_particion($id, $data));
+        return self::jsonResponse(ValidacionDistribucionService::update_particion($id, $data));
     }
 
     public function get_ticket_balanza(int $id): JsonResponse
     {
-        return response()->json(ValidacionDistribucionService::get_ticket_balanza($id));
+        return self::jsonResponse(ValidacionDistribucionService::get_ticket_balanza($id));
     }
 
     public function get_ticket_balanza_lote(int $idLote): JsonResponse
     {
-        return response()->json(ValidacionDistribucionService::get_ticket_balanza_lote($idLote));
+        return self::jsonResponse(ValidacionDistribucionService::get_ticket_balanza_lote($idLote));
     }
 
     public function get_evaluacion_validacion_lote(int $idLote): JsonResponse
     {
-        return response()->json(ValidacionDistribucionService::get_evaluacion_validacion_lote($idLote));
+        return self::jsonResponse(ValidacionDistribucionService::get_evaluacion_validacion_lote($idLote));
     }
 
     public function validar_particion(Request $request, int $id): JsonResponse
     {
-        $authUser = $request->attributes->get('auth_user');
-        $idEmpleado = (int) ($authUser->id_empleado ?? $authUser->id_usuario ?? 0);
-
-        return response()->json(ValidacionDistribucionService::validar_particion($id, [
-            'id_empleado' => $idEmpleado,
+        return self::jsonResponse(ValidacionDistribucionService::validar_particion($id, [
+            'id_empleado' => self::getIdEmpleado($request),
         ]));
     }
 
     public function validar_lote(Request $request, int $idLote): JsonResponse
     {
-        $authUser = $request->attributes->get('auth_user');
-        $idEmpleado = (int) ($authUser->id_empleado ?? $authUser->id_usuario ?? 0);
-
-        return response()->json(ValidacionDistribucionService::validar_lote($idLote, [
-            'id_empleado' => $idEmpleado,
+        return self::jsonResponse(ValidacionDistribucionService::validar_lote($idLote, [
+            'id_empleado' => self::getIdEmpleado($request),
         ]));
     }
 
@@ -143,9 +218,8 @@ class ValidacionDistribucionController
             'id_lotes.*' => 'required|integer|min:1',
         ]);
 
-        $authUser = $request->attributes->get('auth_user');
-        $data['id_empleado'] = (int) ($authUser->id_empleado ?? $authUser->id_usuario ?? 0);
+        $data['id_empleado'] = self::getIdEmpleado($request);
 
-        return response()->json(ValidacionDistribucionService::validar_lotes($data));
+        return self::jsonResponse(ValidacionDistribucionService::validar_lotes($data));
     }
 }

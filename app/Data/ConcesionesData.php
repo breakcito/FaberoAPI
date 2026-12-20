@@ -3,6 +3,7 @@
 namespace App\Data;
 
 use App\Models\Concesion;
+use App\Models\ConcesionProveedor;
 use App\Shared\Enums\_Generic\EstadoBase;
 use Illuminate\Support\Facades\DB;
 
@@ -115,6 +116,20 @@ class ConcesionesData
             'codigo_reinfo' => $codigoReinfo,
             'estado' => EstadoBase::Activo->value,
         ]);
+    }
+
+    public static function asociar_proveedor(int $idConcesion, int $idProveedor): void
+    {
+        $existe = ConcesionProveedor::where('id_concesion', $idConcesion)
+            ->where('id_proveedor', $idProveedor)
+            ->exists();
+
+        if (! $existe) {
+            ConcesionProveedor::insert([
+                'id_proveedor' => $idProveedor,
+                'id_concesion' => $idConcesion,
+            ]);
+        }
     }
 
     public static function editar_concesion(

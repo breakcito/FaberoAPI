@@ -9,6 +9,7 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::get('/comprobantes', 'listar_comprobantes');
         Route::get('/comprobantes/{id}', 'obtener_comprobante');
         Route::post('/comprobantes', 'crear_comprobante');
+        Route::put('/comprobantes/{id}', 'editar_comprobante');
         Route::post('/comprobantes/{id}/aprobar', 'aprobar_comprobante');
         Route::post('/comprobantes/{id}/anular', 'anular_comprobante');
         Route::put('/comprobantes/{id}/evidencias', 'gestionar_evidencias');

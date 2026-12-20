@@ -26,6 +26,7 @@ class RecepcionVisita extends Model
         'evidencias_ingreso',
         'evidencias_salida',
         'estado',
+        'created_at',
     ];
 
     protected $casts = [

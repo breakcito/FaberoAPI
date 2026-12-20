@@ -52,14 +52,15 @@ class ValorizacionCompraController extends Controller
 
         $request->validate([
             'id_proveedor_minero' => 'required|integer|exists:proveedor,id',
+            'id_contacto_proveedor' => 'nullable|integer|exists:contacto_proveedor,id',
             'id_concesion' => 'required|integer|exists:concesion,id',
             'id_cuenta_bancaria' => 'nullable|integer|exists:cuenta_bancaria_proveedor,id',
             'id_cuenta_detraccion' => 'nullable|integer|exists:cuenta_bancaria_proveedor,id',
             'tipo_pago' => 'nullable|string|in:transferencia,anticipo,mixto',
             'porcentaje_igv' => 'nullable|numeric|min:0',
             'porcentaje_detraccion' => 'nullable|numeric|min:0',
-            'detalles' => 'required|array|min:1',
-            'detalles.*.id_lote_guia' => 'required|integer|exists:lote_guia,id',
+            'detalles' => 'required|array|min:1|max:20',
+            'detalles.*.id_lote_mineral' => 'required|integer|exists:lote_mineral,id',
             'detalles.*.id_grupo_analisis' => 'required|integer|exists:grupo_analisis,id',
             'detalles.*.elemento_quimico' => 'required|string|in:Oro,Plata',
             'detalles.*.id_condicion_comercial' => 'nullable|integer',
@@ -73,6 +74,7 @@ class ValorizacionCompraController extends Controller
             'detalles.*.factor' => 'nullable|numeric|min:0',
             'detalles.*.monto_penalidad' => 'nullable|numeric|min:0',
             'detalles.*.monto_flete' => 'nullable|numeric|min:0',
+            'detalles.*.fecha_documento' => 'nullable|date',
             'anticipos' => 'nullable|array',
             'anticipos.*.id_anticipo_proveedor' => 'required|integer|exists:anticipo_proveedor,id',
             'anticipos.*.monto_retirado' => 'required|numeric|gt:0',
@@ -86,6 +88,7 @@ class ValorizacionCompraController extends Controller
 
         $payload = [
             'id_proveedor_minero' => (int) $request->input('id_proveedor_minero'),
+            'id_contacto_proveedor' => $request->input('id_contacto_proveedor') ? (int) $request->input('id_contacto_proveedor') : null,
             'id_concesion' => (int) $request->input('id_concesion'),
             'id_cuenta_bancaria' => $request->input('id_cuenta_bancaria') ? (int) $request->input('id_cuenta_bancaria') : null,
             'id_cuenta_detraccion' => $request->input('id_cuenta_detraccion') ? (int) $request->input('id_cuenta_detraccion') : null,
@@ -146,14 +149,15 @@ class ValorizacionCompraController extends Controller
         }
 
         $request->validate([
+            'id_contacto_proveedor' => 'nullable|integer|exists:contacto_proveedor,id',
             'id_concesion' => 'required|integer|exists:concesion,id',
             'id_cuenta_bancaria' => 'nullable|integer|exists:cuenta_bancaria_proveedor,id',
             'id_cuenta_detraccion' => 'nullable|integer|exists:cuenta_bancaria_proveedor,id',
             'tipo_pago' => 'nullable|string|in:transferencia,anticipo,mixto',
             'porcentaje_igv' => 'nullable|numeric|min:0',
             'porcentaje_detraccion' => 'nullable|numeric|min:0',
-            'detalles' => 'required|array|min:1',
-            'detalles.*.id_lote_guia' => 'required|integer|exists:lote_guia,id',
+            'detalles' => 'required|array|min:1|max:20',
+            'detalles.*.id_lote_mineral' => 'required|integer|exists:lote_mineral,id',
             'detalles.*.id_grupo_analisis' => 'required|integer|exists:grupo_analisis,id',
             'detalles.*.elemento_quimico' => 'required|string|in:Oro,Plata',
             'detalles.*.id_condicion_comercial' => 'nullable|integer',
@@ -167,12 +171,14 @@ class ValorizacionCompraController extends Controller
             'detalles.*.factor' => 'nullable|numeric|min:0',
             'detalles.*.monto_penalidad' => 'nullable|numeric|min:0',
             'detalles.*.monto_flete' => 'nullable|numeric|min:0',
+            'detalles.*.fecha_documento' => 'nullable|date',
             'anticipos' => 'nullable|array',
             'anticipos.*.id_anticipo_proveedor' => 'required|integer|exists:anticipo_proveedor,id',
             'anticipos.*.monto_retirado' => 'required|numeric|gt:0',
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable|string',
+            'motivo_edicion' => 'nullable|string|max:500',
             'fecha_hora_valorizacion' => 'required|date',
         ]);
 
@@ -180,6 +186,7 @@ class ValorizacionCompraController extends Controller
         $idEmpleado = $authUser ? ($authUser->id_empleado ?? $authUser->id_usuario) : 1;
 
         $payload = [
+            'id_contacto_proveedor' => $request->input('id_contacto_proveedor') ? (int) $request->input('id_contacto_proveedor') : null,
             'id_concesion' => (int) $request->input('id_concesion'),
             'id_cuenta_bancaria' => $request->input('id_cuenta_bancaria') ? (int) $request->input('id_cuenta_bancaria') : null,
             'id_cuenta_detraccion' => $request->input('id_cuenta_detraccion') ? (int) $request->input('id_cuenta_detraccion') : null,
@@ -190,6 +197,7 @@ class ValorizacionCompraController extends Controller
             'detalles' => $request->input('detalles'),
             'anticipos' => $request->input('anticipos', []),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
+            'motivo_edicion' => $request->input('motivo_edicion'),
             'fecha_hora_valorizacion' => $request->input('fecha_hora_valorizacion') ?: null,
         ];
 

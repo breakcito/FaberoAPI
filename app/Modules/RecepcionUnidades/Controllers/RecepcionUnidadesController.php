@@ -2,13 +2,13 @@
 
 namespace App\Modules\RecepcionUnidades\Controllers;
 
+use App\Modules\RecepcionUnidades\Data\RecepcionUnidadesData;
 use App\Modules\RecepcionUnidades\Services\RecepcionUnidadesService;
 use App\Shared\Enums\_Generic\EstadoSalida;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -41,9 +41,6 @@ class RecepcionUnidadesController extends Controller
 
     /**
      * Obtener datos estructurados para imprimir el Ticket de Ingreso de Vehículos con Carga.
-     *
-     * `id_proveedor` acota el ticket a UN proveedor de la carga y `id_guia` a
-     * UNA guía de primer tramo concreta (que identifica al proveedor).
      */
     public function get_ticket_ingreso(Request $request, int $id): JsonResponse
     {
@@ -54,8 +51,7 @@ class RecepcionUnidadesController extends Controller
     }
 
     /**
-     * Obtener los tickets de ingreso disponibles de una recepción de unidad
-     * (uno por proveedor de la carga).
+     * Obtener los tickets de ingreso disponibles de una recepción de unidad.
      */
     public function get_tickets_ingreso(int $id): JsonResponse
     {
@@ -63,56 +59,39 @@ class RecepcionUnidadesController extends Controller
     }
 
     /**
-     * Obtener las guías de primer tramo asociadas a la recepción.
+     * Obtener las guías asociadas a la recepción desde la tabla unificada `guia`.
+     * Acepta `?momento=Entrada|Salida`.
      */
-    public function get_guias(int $id): JsonResponse
+    public function get_guias(Request $request, int $id): JsonResponse
     {
-        return response()->json(RecepcionUnidadesService::get_guias_recepcion($id));
+        $momento = $request->query('momento');
+        $momentoValido = in_array($momento, RecepcionUnidadesData::MOMENTOS_VALIDOS, true)
+            ? $momento
+            : null;
+
+        return response()->json(RecepcionUnidadesService::get_guias_recepcion($id, $momentoValido));
     }
 
     /**
-     * Obtener las guías (remitente/transportista + archivos) por proveedor de
-     * una recepción de unidad.
+     * Obtener las guías (remitente/transportista + archivos) desde la tabla `guia`.
+     * Acepta `?momento=Entrada|Salida|todos` (default: 'Entrada').
      */
-    public function get_guias_recepcion(int $id): JsonResponse
+    public function get_guias_recepcion(Request $request, int $id): JsonResponse
     {
-        return response()->json(RecepcionUnidadesService::get_guias($id));
+        $momento = $request->query('momento', 'Entrada');
+
+        return response()->json(RecepcionUnidadesService::get_guias($id, is_string($momento) ? $momento : 'Entrada'));
     }
 
     /**
-     * Reemplazar las guías (por proveedor) de una recepción de unidad.
-     *
-     * Acepta multipart: `guias` como string JSON y los archivos nuevos en
-     * `guias_archivos[<índice>][guia_remitente|guia_transportista]`.
+     * Reemplazar las guías de ENTRADA en la tabla unificada `guia`.
      */
     public function set_guias_recepcion(Request $request, int $id): JsonResponse
     {
-        // `guias` puede llegar como array (JSON body) o como string JSON
-        // (FormData, cuando se suben archivos de las guías): se decodifica
-        // ANTES de validar para que las reglas `array` apliquen sobre la
-        // estructura real.
         $datos = $request->all();
         $datos['guias'] = self::decodificar_guias($request->input('guias'));
 
-        $validator = Validator::make($datos, [
-            'guias' => 'required|array',
-            'guias.*' => 'required|array',
-            'guias.*.id_proveedor' => 'required|integer|min:0',
-            'guias.*.guia_remitente' => 'nullable|string|max:20',
-            'guias.*.guia_transportista' => 'nullable|string|max:20',
-            'guias.*.guia_remitente_archivo' => 'nullable|array',
-            'guias.*.guia_remitente_archivo.url' => 'nullable|string|max:255',
-            'guias.*.guia_remitente_archivo.path_relativo' => 'nullable|string|max:255',
-            'guias.*.guia_remitente_archivo.nombre_original' => 'nullable|string|max:255',
-            'guias.*.guia_remitente_archivo.extension' => 'nullable|string|max:20',
-            'guias.*.guia_transportista_archivo' => 'nullable|array',
-            'guias.*.guia_transportista_archivo.url' => 'nullable|string|max:255',
-            'guias.*.guia_transportista_archivo.path_relativo' => 'nullable|string|max:255',
-            'guias.*.guia_transportista_archivo.nombre_original' => 'nullable|string|max:255',
-            'guias.*.guia_transportista_archivo.extension' => 'nullable|string|max:20',
-            'guias_archivos' => 'nullable|array',
-        ]);
-
+        $validator = Validator::make($datos, self::reglas_guias('guias'));
         if ($validator->fails()) {
             throw new ValidationException($validator);
         }
@@ -131,36 +110,14 @@ class RecepcionUnidadesController extends Controller
     }
 
     /**
-     * Reemplazar las guías de SALIDA (por proveedor) de una recepción.
-     *
-     * Acepta multipart: `guias` como string JSON y los archivos nuevos en
-     * `guias_archivos[<índice>][guia_remitente|guia_transportista]`.
+     * Reemplazar las guías de SALIDA en la tabla unificada `guia`.
      */
     public function set_guias_salida(Request $request, int $id): JsonResponse
     {
         $datos = $request->all();
         $datos['guias'] = self::decodificar_guias($request->input('guias'));
 
-        $validator = Validator::make($datos, [
-            'guias' => 'required|array',
-            'guias.*' => 'required|array',
-            'guias.*.id_proveedor' => 'required|integer|min:0',
-            'guias.*.guia_remitente' => 'nullable|string|max:20',
-            'guias.*.guia_transportista' => 'nullable|string|max:20',
-            'guias.*.es_interno' => 'nullable|boolean',
-            'guias.*.guia_remitente_archivo' => 'nullable|array',
-            'guias.*.guia_remitente_archivo.url' => 'nullable|string|max:255',
-            'guias.*.guia_remitente_archivo.path_relativo' => 'nullable|string|max:255',
-            'guias.*.guia_remitente_archivo.nombre_original' => 'nullable|string|max:255',
-            'guias.*.guia_remitente_archivo.extension' => 'nullable|string|max:20',
-            'guias.*.guia_transportista_archivo' => 'nullable|array',
-            'guias.*.guia_transportista_archivo.url' => 'nullable|string|max:255',
-            'guias.*.guia_transportista_archivo.path_relativo' => 'nullable|string|max:255',
-            'guias.*.guia_transportista_archivo.nombre_original' => 'nullable|string|max:255',
-            'guias.*.guia_transportista_archivo.extension' => 'nullable|string|max:20',
-            'guias_archivos' => 'nullable|array',
-        ]);
-
+        $validator = Validator::make($datos, self::reglas_guias('guias'));
         if ($validator->fails()) {
             throw new ValidationException($validator);
         }
@@ -181,7 +138,8 @@ class RecepcionUnidadesController extends Controller
     /**
      * Listar los proveedores de la carga de una recepción de unidad.
      */
-    public function get_proveedores(int $id): JsonResponse    {
+    public function get_proveedores(int $id): JsonResponse
+    {
         return response()->json(RecepcionUnidadesService::get_proveedores($id));
     }
 
@@ -208,18 +166,51 @@ class RecepcionUnidadesController extends Controller
     }
 
     /**
-     * Registrar un nuevo ingreso/recepción de unidad.
+     * Listar los clientes asociados a una recepción de unidad.
+     */
+    public function get_clientes(int $id): JsonResponse
+    {
+        return response()->json(RecepcionUnidadesService::get_clientes($id));
+    }
+
+    /**
+     * Sincronizar los clientes asociados a una recepción de unidad.
+     */
+    public function set_clientes(Request $request, int $id): JsonResponse
+    {
+        $request->validate([
+            'clientes' => 'required|array',
+            'clientes.*' => 'required|integer|exists:cliente,id',
+        ]);
+
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser || empty($authUser->id_empleado)) {
+            return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
+        }
+
+        return response()->json(RecepcionUnidadesService::set_clientes(
+            $id,
+            $request->input('clientes', []),
+            (int) $authUser->id_empleado
+        ));
+    }
+
+    /**
+     * Registrar un nuevo ingreso/recepción directa desde vigilancia.
+     * `tipo_ingreso` queda SIEMPRE `null` (se ignora si llega en el request).
      */
     public function crear_recepcion(Request $request): JsonResponse
     {
-        // `proveedores` y `guias` viajan como string JSON cuando el request
-        // es multipart (FormData): se decodifican ANTES de validar para que
-        // las reglas `array` apliquen sobre la estructura real.
         $datos = $request->all();
         $datos['proveedores'] = self::decodificar_lista_int($request->input('proveedores'));
+        $datos['clientes'] = self::decodificar_lista_int($request->input('clientes'));
         $datos['guias'] = self::decodificar_guias($request->input('guias'));
 
-        $validator = Validator::make($datos, [
+        if ($request->has('ya_salio')) {
+            $datos['ya_salio'] = filter_var($request->input('ya_salio'), FILTER_VALIDATE_BOOLEAN);
+        }
+
+        $validator = Validator::make($datos, array_merge([
             'id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
             'id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
             'id_empresa_transporte' => 'required|integer|exists:empresa_transporte,id',
@@ -227,22 +218,20 @@ class RecepcionUnidadesController extends Controller
             'id_conductor' => 'required|integer|exists:conductor,id',
             'proveedores' => 'nullable|array',
             'proveedores.*' => 'integer|exists:proveedor,id',
-            'guias' => 'nullable|array',
-            'guias.*' => 'array',
-            'guias.*.id_proveedor' => 'required|integer|min:0',
-            'guias.*.guia_remitente' => 'nullable|string|max:20',
-            'guias.*.guia_transportista' => 'nullable|string|max:20',
-            'guias.*.guia_remitente_archivo' => 'nullable|array',
-            'guias.*.guia_transportista_archivo' => 'nullable|array',
-            'guias_archivos' => 'nullable|array',
-            'tipo_ingreso' => 'nullable|string|max:50',
+            'clientes' => 'nullable|array',
+            'clientes.*' => 'integer|exists:cliente,id',
             'estado_ingreso' => ['nullable', 'string', Rule::in(array_column(EstadoSalida::cases(), 'value'))],
+            'fecha_hora_ingreso' => 'nullable|date',
+            'ya_salio' => 'nullable|boolean',
+            'fecha_hora_salida' => 'nullable|date',
+            'estado_salida' => ['nullable', 'string', Rule::in(array_column(EstadoSalida::cases(), 'value'))],
+            'observacion_salida' => 'nullable|string',
             'observacion' => 'nullable|string',
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
             'id_sucursal' => 'required|integer|exists:sucursal,id',
             'id_motivo_ingreso' => 'nullable|integer|exists:motivo_ingreso,id',
-        ]);
+        ], self::reglas_guias('guias', false)));
 
         if ($validator->fails()) {
             throw new ValidationException($validator);
@@ -253,23 +242,6 @@ class RecepcionUnidadesController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado para registrar el ingreso.'), 401);
         }
 
-        $guias = $datos['guias'];
-
-        // `id_proveedor = 0` es la guía de la unidad (sin proveedor asignado
-        // todavía): el proveedor se conoce con el registro de las cargas.
-        foreach ($guias as $guia) {
-            if (! is_array($guia)) {
-                continue;
-            }
-            $idProveedor = (int) ($guia['id_proveedor'] ?? 0);
-            if ($idProveedor <= 0) {
-                continue;
-            }
-            if (! DB::table('proveedor')->where('id', $idProveedor)->exists()) {
-                return response()->json(ApiResponse::error('El proveedor indicado en las guías no existe.'), 422);
-            }
-        }
-
         $documentosExistentes = null;
         if ($request->filled('documentos_programacion_existentes')) {
             $decoded = json_decode($request->input('documentos_programacion_existentes'), true);
@@ -278,6 +250,8 @@ class RecepcionUnidadesController extends Controller
             }
         }
 
+        $yaSalio = ! empty($datos['ya_salio']);
+
         $data = [
             'id_empleado_registro' => (int) $authUser->id_empleado,
             'id_vehiculo' => $request->input('id_vehiculo') ? (int) $request->input('id_vehiculo') : null,
@@ -285,15 +259,19 @@ class RecepcionUnidadesController extends Controller
             'id_empresa_transporte' => (int) $request->input('id_empresa_transporte'),
             'id_tipo_vehiculo' => (int) $request->input('id_tipo_vehiculo'),
             'id_conductor' => (int) $request->input('id_conductor'),
-            'proveedores' => self::decodificar_lista_int($request->input('proveedores')),
-            'guias' => $guias,
+            'proveedores' => $datos['proveedores'],
+            'clientes' => $datos['clientes'],
+            'guias' => $datos['guias'],
             'guias_archivos' => $request->file('guias_archivos', []),
-            'tipo_ingreso' => $request->input('tipo_ingreso', 'Recepción de Mineral'),
+            'tipo_ingreso' => null,
             'estado_ingreso' => $request->input('estado_ingreso'),
+            'fecha_hora_ingreso' => $request->input('fecha_hora_ingreso'),
+            'ya_salio' => $yaSalio,
+            'fecha_hora_salida' => $yaSalio ? $request->input('fecha_hora_salida') : null,
+            'estado_salida' => $yaSalio ? $request->input('estado_salida') : null,
+            'observacion_salida' => $yaSalio ? $request->input('observacion_salida') : null,
             'observacion' => $request->input('observacion'),
             'id_sucursal' => (int) $request->input('id_sucursal'),
-            // Campos legacy (un solo proveedor y un par de guías planas): los
-            // resuelve el servicio como proveedor/guía principal.
             'id_proveedor_minero' => $request->input('id_proveedor_minero') ? (int) $request->input('id_proveedor_minero') : null,
             'guia_remitente' => $request->input('guia_remitente'),
             'guia_transportista' => $request->input('guia_transportista'),
@@ -302,7 +280,6 @@ class RecepcionUnidadesController extends Controller
             'documentos_programacion_existentes' => $documentosExistentes,
         ];
 
-        // Obtener archivos subidos
         $archivos = [];
         if ($request->hasFile('evidencias')) {
             $archivos = $request->file('evidencias');
@@ -311,7 +288,6 @@ class RecepcionUnidadesController extends Controller
             }
         }
 
-        // Parsear visitantes y sus fotos
         $visitantes = $request->input('visitantes', []);
         $archivosPorIndice = [];
         foreach ($visitantes as $index => $v) {
@@ -322,7 +298,6 @@ class RecepcionUnidadesController extends Controller
             }
         }
 
-        // Parsear vehículos acompañantes y sus fotos
         $vehiculos = $request->input('vehiculos', []);
         $archivosVehiculos = [];
         foreach ($vehiculos as $vIndex => $v) {
@@ -350,23 +325,13 @@ class RecepcionUnidadesController extends Controller
      */
     public function registrar_salida(Request $request, int $id): JsonResponse
     {
-        // `guias_salida` puede llegar como array o como string JSON (FormData):
-        // se decodifica ANTES de validar para que las reglas `array` apliquen
-        // sobre la estructura real.
         $datos = $request->all();
         $datos['guias_salida'] = self::decodificar_guias($request->input('guias_salida'));
 
-        $validator = Validator::make($datos, [
+        $validator = Validator::make($datos, array_merge([
             'estado_salida' => ['required', 'string', Rule::in(array_column(EstadoSalida::cases(), 'value'))],
             'observacion_salida' => 'nullable|string',
-            'guias_salida' => 'nullable|array',
-            'guias_salida.*' => 'array',
-            'guias_salida.*.id_proveedor' => 'required|integer|min:0',
-            'guias_salida.*.guia_remitente' => 'nullable|string|max:20',
-            'guias_salida.*.guia_transportista' => 'nullable|string|max:20',
-            'guias_salida.*.es_interno' => 'nullable|boolean',
-            'guias_archivos' => 'nullable|array',
-        ]);
+        ], self::reglas_guias('guias_salida', false)));
 
         if ($validator->fails()) {
             throw new ValidationException($validator);
@@ -400,27 +365,27 @@ class RecepcionUnidadesController extends Controller
     }
 
     /**
-     * Editar campos puntuales de una recepción de unidad.
-     *
-     * Los campos registrados en una programación (de recepción o de despacho)
-     * vienen bloqueados en `campos_bloqueados` y el backend los rechaza.
-     * Cada cambio queda registrado en `log_cambios`.
+     * Editar campos de una recepción de unidad mientras no se haya pesado en balanza.
      */
     public function actualizar_campos(Request $request, int $id): JsonResponse
     {
         $request->validate([
             'campos' => 'required|array',
-            'id_vehiculo' => 'nullable|integer',
-            'id_tipo_vehiculo' => 'nullable|integer',
-            'id_vehiculo_carreta' => 'nullable|integer',
-            'id_empresa_transporte' => 'nullable|integer',
-            'id_conductor' => 'nullable|integer',
-            'id_proveedor_minero' => 'nullable|integer',
-            'fecha_hora_ingreso' => 'nullable|date',
-            'fecha_hora_salida' => 'nullable|date',
-            // Las fechas viajan dentro de `campos`: se validan ahí.
+            'campos.id_vehiculo' => 'nullable|integer',
+            'campos.id_tipo_vehiculo' => 'nullable|integer',
+            'campos.id_vehiculo_carreta' => 'nullable|integer',
+            'campos.id_empresa_transporte' => 'nullable|integer',
+            'campos.id_conductor' => 'nullable|integer',
+            'campos.observacion' => 'nullable|string',
+            'campos.observacion_salida' => 'nullable|string',
+            'campos.estado_ingreso' => ['nullable', 'string', Rule::in(array_column(EstadoSalida::cases(), 'value'))],
+            'campos.estado_salida' => ['nullable', 'string', Rule::in(array_column(EstadoSalida::cases(), 'value'))],
             'campos.fecha_hora_ingreso' => 'nullable|date',
             'campos.fecha_hora_salida' => 'nullable|date',
+            'campos.proveedores' => 'nullable|array',
+            'campos.proveedores.*' => 'integer|exists:proveedor,id',
+            'campos.clientes' => 'nullable|array',
+            'campos.clientes.*' => 'integer|exists:cliente,id',
             'motivo' => 'nullable|string|max:255',
         ]);
 
@@ -452,7 +417,6 @@ class RecepcionUnidadesController extends Controller
 
     /**
      * Generar un nuevo lote para la recepción de unidad indicada.
-     * El backend debe retornar el correlativo asignado (ej. LT-26-00005).
      */
     public function crear_lote(int $id): JsonResponse
     {
@@ -473,9 +437,39 @@ class RecepcionUnidadesController extends Controller
     }
 
     /**
-     * Decodificar una lista de enteros que puede llegar como array o como
-     * string JSON (FormData).
+     * Reglas de validación compartidas para arrays de guías unificadas.
      *
+     * @return array<string, mixed>
+     */
+    private static function reglas_guias(string $campo, bool $requerido = true): array
+    {
+        return [
+            $campo => $requerido ? 'required|array' : 'nullable|array',
+            "{$campo}.*" => 'required|array',
+            "{$campo}.*.id" => 'nullable|integer|min:1',
+            "{$campo}.*.emisor" => ['nullable', 'string', Rule::in(RecepcionUnidadesData::EMISORES_VALIDOS)],
+            "{$campo}.*.id_empresa_emisora" => 'nullable|integer|min:1',
+            "{$campo}.*.id_cliente_emisor" => 'nullable|integer|min:1',
+            "{$campo}.*.id_proveedor_emisor" => 'nullable|integer|min:1',
+            "{$campo}.*.id_proveedor" => 'nullable|integer|min:0',
+            "{$campo}.*.es_interno" => 'nullable|boolean',
+            "{$campo}.*.guia_remitente" => 'nullable|string|max:20',
+            "{$campo}.*.guia_transportista" => 'nullable|string|max:20',
+            "{$campo}.*.guia_remitente_archivo" => 'nullable|array',
+            "{$campo}.*.guia_remitente_archivo.url" => 'nullable|string|max:255',
+            "{$campo}.*.guia_remitente_archivo.path_relativo" => 'nullable|string|max:255',
+            "{$campo}.*.guia_remitente_archivo.nombre_original" => 'nullable|string|max:255',
+            "{$campo}.*.guia_remitente_archivo.extension" => 'nullable|string|max:20',
+            "{$campo}.*.guia_transportista_archivo" => 'nullable|array',
+            "{$campo}.*.guia_transportista_archivo.url" => 'nullable|string|max:255',
+            "{$campo}.*.guia_transportista_archivo.path_relativo" => 'nullable|string|max:255',
+            "{$campo}.*.guia_transportista_archivo.nombre_original" => 'nullable|string|max:255',
+            "{$campo}.*.guia_transportista_archivo.extension" => 'nullable|string|max:20',
+            'guias_archivos' => 'nullable|array',
+        ];
+    }
+
+    /**
      * @return array<int, int>
      */
     private static function decodificar_lista_int(mixed $valor): array
@@ -501,9 +495,6 @@ class RecepcionUnidadesController extends Controller
     }
 
     /**
-     * Decodificar el array de guías, que puede llegar como array o como
-     * string JSON (FormData).
-     *
      * @return array<int, mixed>
      */
     private static function decodificar_guias(mixed $valor): array

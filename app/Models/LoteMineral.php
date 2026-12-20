@@ -12,8 +12,7 @@ class LoteMineral extends Model
 
     protected $fillable = [
         'id_recepcion_unidad',
-        // si es para comercializacion, se elige porveedor minero, sino, se elige el cliente al que se le brindara algun servicio
-        'id_cliente',
+        // proveedor minero del lote
         'id_proveedor_minero',
         //
         'id_ticket_balanza',
@@ -51,13 +50,14 @@ class LoteMineral extends Model
         'peso_neto', // peso inicial - peso final
         'peso_actual', // inicialmente igual al peso neto pero va disminuyendo segun su uso al blendear o despachar 
         // leyes de cierre dadas en el modulo de analisis de mineral
-        'fecha_hora_inicio_analisis',
         'ley_oro', // onzas por tonelada
         'ley_plata', // onzas por tonelada
         'ley_humedad', // en porcentaje 
         'ley_recuperacion', // en porcentaje
         'con_valor_comercial', // bool - ayuda a saber si aunque tenga leyes o no, a la hora de valorizar/comprar su valor a pagar sera 0
         //
+        'esta_validado',
+        'fecha_hora_validacion',
         'esta_valorizado', // bool - saber si se valorizo este lote, no importa si fue para oro o plata, puesto que se valoriza con todo lo que tiene y no por separado
         //
         'created_at',

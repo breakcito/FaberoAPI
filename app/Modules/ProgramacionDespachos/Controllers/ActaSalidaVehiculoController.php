@@ -10,13 +10,13 @@ class ActaSalidaVehiculoController extends Controller
 {
     /**
      * GET /api/programacion-despachos/distribuciones/{id}/acta-salida
+     * ({id} corresponde a recepcion_unidad.id).
      */
     public function get_acta(int $id): JsonResponse
     {
-        $status = (int) (ActaSalidaVehiculoService::get_por_distribucion($id)['success'] ?? false) === 1
-            ? 200
-            : 404;
+        $resultado = ActaSalidaVehiculoService::get_por_distribucion($id);
+        $status = ($resultado['success'] ?? false) === true ? 200 : 404;
 
-        return response()->json(ActaSalidaVehiculoService::get_por_distribucion($id), $status);
+        return response()->json($resultado, $status);
     }
 }

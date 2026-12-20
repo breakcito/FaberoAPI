@@ -53,7 +53,7 @@ class Usuario extends Model implements AuthenticatableContract, JWTSubject
      * Información del usuario para la sesión.
      *
      * El empleado y el cliente son opcionales: un usuario tipo `Interno` se
-     * vincula a `empleado` y uno tipo `Cliente` a `planta_destino`.
+     * vincula a `empleado` y uno tipo `Cliente` a `cliente`.
      */
     public static function getInfoUsuarioById(int $id_usuario)
     {
@@ -81,7 +81,7 @@ class Usuario extends Model implements AuthenticatableContract, JWTSubject
         FROM
             usuario usu
         LEFT JOIN empleado emp on emp.id = usu.id_empleado
-        LEFT JOIN planta_destino pd on pd.id = usu.id_cliente
+        LEFT JOIN cliente pd on pd.id = usu.id_cliente
         WHERE
             usu.id = :id_usuario
         ';

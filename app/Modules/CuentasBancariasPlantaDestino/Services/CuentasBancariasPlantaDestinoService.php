@@ -53,9 +53,9 @@ class CuentasBancariasPlantaDestinoService
             return ApiResponse::error('Cuenta bancaria no encontrada');
         }
 
-        $sql = 'SELECT id_planta_destino FROM cuenta_bancaria_planta_destino WHERE id = ?';
+        $sql = 'SELECT id_cliente FROM cuenta_bancaria_cliente WHERE id = ?';
         $row = DB::selectOne($sql, [$id]);
-        $idPlanta = $row->id_planta_destino;
+        $idPlanta = $row->id_cliente;
 
         if (CuentasBancariasPlantaDestinoData::existe_cuenta_bancaria($idPlanta, $idBanco, $numeroCuenta, $id)) {
             return ApiResponse::error('Esta cuenta bancaria ya está registrada para esta planta de destino');

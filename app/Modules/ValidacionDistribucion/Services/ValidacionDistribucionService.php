@@ -8,18 +8,12 @@ use App\Modules\ValidacionDistribucion\Data\ValidacionDistribucionData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\Periodo;
 use App\Shared\Helpers\CorrelativoHelper;
+use App\Shared\Responses\_Generic\RES_CambiosLog;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Support\Facades\DB;
 
 class ValidacionDistribucionService
 {
-    /**
-     * Campos enteros de la recepcion que el operador puede enviar al crear
-     * una particion. Si vienen informados, GANAN sobre lo heredado del padre.
-     *
-     * `id_proveedor_minero` NO está: el proveedor de una partición se hereda
-     * del LOTE PADRE (regla de negocio), no lo elige el operador.
-     */
     private const CAMPOS_RECEPCION_ENTEROS = [
         'id_vehiculo',
         'id_vehiculo_carreta',
@@ -30,7 +24,18 @@ class ValidacionDistribucionService
     ];
 
     /**
-     * Listar lotes pendientes de particion (indicador).
+     * Construye una respuesta de error manteniendo el código HTTP para el controller.
+     */
+    private static function errorResponse(string $message, int $status = 422, mixed $errors = null): array
+    {
+        return [
+            ...ApiResponse::error($message, $errors),
+            'http_status' => $status,
+        ];
+    }
+
+    /**
+     * Listar lotes pendientes de particion/validacion.
      */
     public static function get_lotes_pendientes(array $filtros): array
     {
@@ -40,13 +45,442 @@ class ValidacionDistribucionService
     }
 
     /**
+     * Obtener detalle completo de un lote mineral.
+     */
+    public static function get_lote_detalle(int $idLote): array
+    {
+        $lote = ValidacionDistribucionData::get_lote_detalle($idLote);
+        if (! $lote) {
+            return self::errorResponse('No se encontró el lote.', 404);
+        }
+
+        return ApiResponse::success($lote, 'Detalle del lote obtenido correctamente.');
+    }
+
+    /**
+     * Verifica si un lote está bloqueado por valorización o propuesta viva.
+     * Devuelve el mensaje de error si está bloqueado, o null si es editable.
+     */
+    private static function motivoBloqueoLote(object $lote, int $idLote): ?string
+    {
+        if ((bool) ($lote->esta_valorizado ?? false)) {
+            $codigo = (string) ($lote->correlativo ?? ('#'.$idLote));
+
+            return "El lote {$codigo} ya está valorizado y no se puede modificar.";
+        }
+
+        $valorizacionViva = ValidacionDistribucionData::get_valorizacion_viva_por_lote($idLote);
+        if ($valorizacionViva !== null) {
+            $corrVal = $valorizacionViva->correlativo ?? ('#'.$valorizacionViva->id);
+            $estadoVal = (string) ($valorizacionViva->estado ?? '');
+
+            return "El lote está asociado a la valorización de compra {$corrVal} ({$estadoVal}) y no se puede modificar.";
+        }
+
+        return null;
+    }
+
+    /**
+     * Editar datos de un lote (y su unidad de recepción asociada) mientras no esté valorizado.
+     *
+     * @param  array{
+     *   id_proveedor_minero?: int|null,
+     *   id_punto_origen?: int|null,
+     *   tipo_producto?: string|null,
+     *   tipo_mineral?: string|null,
+     *   numero_contacto?: string|null,
+     *   observaciones?: string|null,
+     *   fecha_muestreo?: string|null,
+     *   fecha_hora_peso_inicial?: string|null,
+     *   fecha_hora_peso_final?: string|null,
+     *   motivo?: string|null,
+     *   recepcion?: array{
+     *     id_empresa_transporte?: int|null,
+     *     id_vehiculo?: int|null,
+     *     id_vehiculo_carreta?: int|null,
+     *     id_conductor?: int|null,
+     *     fecha_hora_ingreso?: string|null
+     *   }|null
+     * }  $data
+     */
+    public static function update_lote(int $idLote, array $data, int $idEmpleado): array
+    {
+        try {
+            $resultado = DB::transaction(function () use ($idLote, $data, $idEmpleado): array {
+                $lote = ValidacionDistribucionData::get_lote_for_update($idLote);
+                if (! $lote) {
+                    return self::errorResponse('No se encontró el lote.', 404);
+                }
+
+                $motivoBloqueo = self::motivoBloqueoLote($lote, $idLote);
+                if ($motivoBloqueo !== null) {
+                    return self::errorResponse($motivoBloqueo, 422);
+                }
+
+                $updateLote = [];
+                $cambios = [];
+
+                $camposLote = [
+                    'id_proveedor_minero' => ['label' => 'Proveedor minero', 'type' => 'int'],
+                    'id_punto_origen' => ['label' => 'Punto de origen', 'type' => 'int'],
+                    'tipo_producto' => ['label' => 'Tipo de producto', 'type' => 'string'],
+                    'tipo_mineral' => ['label' => 'Tipo de mineral', 'type' => 'string'],
+                    'numero_contacto' => ['label' => 'Número de contacto', 'type' => 'string'],
+                    'observaciones' => ['label' => 'Observaciones', 'type' => 'string'],
+                    'fecha_muestreo' => ['label' => 'Fecha de muestreo', 'type' => 'date'],
+                    'fecha_hora_peso_inicial' => ['label' => 'Fecha/hora peso inicial', 'type' => 'datetime'],
+                    'fecha_hora_peso_final' => ['label' => 'Fecha/hora peso final', 'type' => 'datetime'],
+                ];
+
+                foreach ($camposLote as $campo => $meta) {
+                    if (! array_key_exists($campo, $data)) {
+                        continue;
+                    }
+                    $valorNuevo = self::normalizarValor($data[$campo], $meta['type']);
+                    $valorAnterior = self::normalizarValor($lote->{$campo} ?? null, $meta['type']);
+
+                    if ($valorNuevo !== $valorAnterior) {
+                        $updateLote[$campo] = $valorNuevo;
+                        $cambios[] = [
+                            'campo_bd' => 'lote_mineral.'.$campo,
+                            'campo' => $meta['label'],
+                            'valor_anterior' => $valorAnterior,
+                            'valor_nuevo' => $valorNuevo,
+                        ];
+                    }
+                }
+
+                if (! empty($updateLote)) {
+                    ValidacionDistribucionData::update_lote_fields($idLote, $updateLote);
+                }
+
+                if (
+                    array_key_exists('recepcion', $data)
+                    && is_array($data['recepcion'])
+                    && $lote->id_recepcion_unidad !== null
+                ) {
+                    $idRecepcion = (int) $lote->id_recepcion_unidad;
+                    $recepActual = ValidacionDistribucionData::get_recepcion_for_update($idRecepcion);
+
+                    if ($recepActual) {
+                        $recepInput = $data['recepcion'];
+                        $updateRecep = [];
+                        $camposRecep = [
+                            'id_empresa_transporte' => ['label' => 'Empresa de transporte', 'type' => 'int'],
+                            'id_vehiculo' => ['label' => 'Vehículo', 'type' => 'int'],
+                            'id_vehiculo_carreta' => ['label' => 'Vehículo carreta', 'type' => 'int'],
+                            'id_conductor' => ['label' => 'Conductor', 'type' => 'int'],
+                            'fecha_hora_ingreso' => ['label' => 'Fecha/hora ingreso', 'type' => 'datetime'],
+                        ];
+
+                        foreach ($camposRecep as $campo => $meta) {
+                            if (! array_key_exists($campo, $recepInput)) {
+                                continue;
+                            }
+                            $valorNuevo = self::normalizarValor($recepInput[$campo], $meta['type']);
+                            $valorAnterior = self::normalizarValor($recepActual->{$campo} ?? null, $meta['type']);
+
+                            if ($valorNuevo !== $valorAnterior) {
+                                $updateRecep[$campo] = $valorNuevo;
+                                $cambios[] = [
+                                    'campo_bd' => 'recepcion_unidad.'.$campo,
+                                    'campo' => $meta['label'],
+                                    'valor_anterior' => $valorAnterior,
+                                    'valor_nuevo' => $valorNuevo,
+                                ];
+                            }
+                        }
+
+                        if (! empty($updateRecep)) {
+                            ValidacionDistribucionData::update_recepcion_fields($idRecepcion, $updateRecep);
+                        }
+                    }
+                }
+
+                if (! empty($cambios)) {
+                    $motivo = isset($data['motivo']) && trim((string) $data['motivo']) !== ''
+                        ? trim((string) $data['motivo'])
+                        : 'Edición de lote desde Validación y Distribución';
+                    $entry = RES_CambiosLog::crear($idEmpleado, $motivo, $cambios);
+                    ValidacionDistribucionData::append_lote_log_cambios($idLote, $entry);
+                }
+
+                $detalle = ValidacionDistribucionData::get_lote_detalle($idLote);
+
+                return ApiResponse::success(
+                    $detalle,
+                    empty($cambios) ? 'No se detectaron cambios en el lote.' : 'Lote actualizado correctamente.'
+                );
+            });
+
+            return $resultado;
+        } catch (\Throwable $e) {
+            return self::errorResponse('Error al actualizar el lote: '.$e->getMessage(), 500);
+        }
+    }
+
+    /**
+     * Reordenar atómicamente el correlativo del ticket de balanza de un lote.
+     */
+    public static function cambiar_correlativo_ticket_lote(
+        int $idLote,
+        int $nuevoNumeroCorrelativo,
+        ?string $motivo,
+        int $idEmpleado
+    ): array {
+        try {
+            return DB::transaction(function () use ($idLote, $nuevoNumeroCorrelativo, $motivo, $idEmpleado): array {
+                $lote = ValidacionDistribucionData::get_lote_for_update($idLote);
+                if (! $lote) {
+                    return self::errorResponse('No se encontró el lote.', 404);
+                }
+
+                $motivoBloqueo = self::motivoBloqueoLote($lote, $idLote);
+                if ($motivoBloqueo !== null) {
+                    return self::errorResponse($motivoBloqueo, 422);
+                }
+
+                if ($lote->id_ticket_balanza === null) {
+                    return self::errorResponse('El lote no tiene un ticket de balanza asignado.', 422);
+                }
+
+                return self::ejecutar_reordenamiento_ticket(
+                    idLoteOrigen: $idLote,
+                    idTicketOrigen: (int) $lote->id_ticket_balanza,
+                    etiquetaOrigen: 'lote '.($lote->correlativo ?? ('#'.$idLote)),
+                    nuevoNumero: $nuevoNumeroCorrelativo,
+                    motivo: $motivo,
+                    idEmpleado: $idEmpleado
+                );
+            });
+        } catch (\Throwable $e) {
+            return self::errorResponse('Error al reordenar el correlativo del ticket: '.$e->getMessage(), 500);
+        }
+    }
+
+    /**
+     * Reordenar atómicamente el correlativo del ticket de balanza de una partición.
+     */
+    public static function cambiar_correlativo_ticket_particion(
+        int $idParticion,
+        int $nuevoNumeroCorrelativo,
+        ?string $motivo,
+        int $idEmpleado
+    ): array {
+        try {
+            return DB::transaction(function () use ($idParticion, $nuevoNumeroCorrelativo, $motivo, $idEmpleado): array {
+                $particion = ValidacionDistribucionData::get_particion_for_update($idParticion);
+                if (! $particion) {
+                    return self::errorResponse('No se encontró la partición.', 404);
+                }
+
+                $idLote = (int) $particion->id_lote_mineral;
+                $lote = ValidacionDistribucionData::get_lote_for_update($idLote);
+                if (! $lote) {
+                    return self::errorResponse('No se encontró el lote padre de la partición.', 404);
+                }
+
+                $motivoBloqueo = self::motivoBloqueoLote($lote, $idLote);
+                if ($motivoBloqueo !== null) {
+                    return self::errorResponse($motivoBloqueo, 422);
+                }
+
+                if ($particion->id_ticket_balanza === null) {
+                    return self::errorResponse('La partición no tiene un ticket de balanza asignado.', 422);
+                }
+
+                return self::ejecutar_reordenamiento_ticket(
+                    idLoteOrigen: $idLote,
+                    idTicketOrigen: (int) $particion->id_ticket_balanza,
+                    etiquetaOrigen: 'partición '.($particion->correlativo ?? ('#'.$idParticion)),
+                    nuevoNumero: $nuevoNumeroCorrelativo,
+                    motivo: $motivo,
+                    idEmpleado: $idEmpleado
+                );
+            });
+        } catch (\Throwable $e) {
+            return self::errorResponse('Error al reordenar el correlativo del ticket: '.$e->getMessage(), 500);
+        }
+    }
+
+    /**
+     * Algoritmo atómico de reordenamiento de correlativos `ticket_balanza`.
+     * Debe invocarse dentro de `DB::transaction()`.
+     */
+    private static function ejecutar_reordenamiento_ticket(
+        int $idLoteOrigen,
+        int $idTicketOrigen,
+        string $etiquetaOrigen,
+        int $nuevoNumero,
+        ?string $motivo,
+        int $idEmpleado
+    ): array {
+        $ticketOrigen = ValidacionDistribucionData::get_ticket_for_update($idTicketOrigen);
+        if (! $ticketOrigen) {
+            return self::errorResponse('No se encontró el ticket de balanza asociado.', 404);
+        }
+
+        $correlativoActual = (string) ($ticketOrigen->correlativo ?? '');
+        $posGuion = strrpos($correlativoActual, '-');
+        if ($posGuion === false) {
+            return self::errorResponse(
+                "El correlativo actual '{$correlativoActual}' no tiene el formato esperado {prefijo}-{número}.",
+                422
+            );
+        }
+
+        $prefijo = substr($correlativoActual, 0, $posGuion);
+        $sufijo = substr($correlativoActual, $posGuion + 1);
+        if ($prefijo === '' || ! ctype_digit($sufijo)) {
+            return self::errorResponse(
+                "El correlativo actual '{$correlativoActual}' no tiene un sufijo numérico válido.",
+                422
+            );
+        }
+
+        $oldNum = (int) $sufijo;
+        $newNum = $nuevoNumero;
+
+        if ($newNum === $oldNum) {
+            return ApiResponse::success([
+                'prefijo' => $prefijo,
+                'correlativo_anterior' => $correlativoActual,
+                'correlativo_nuevo' => $correlativoActual,
+                'numero_anterior' => $oldNum,
+                'numero_nuevo' => $newNum,
+                'reordenados' => [],
+            ], 'El ticket ya tiene ese número correlativo. No se realizaron cambios.');
+        }
+
+        $desplazamiento = $newNum < $oldNum ? 1 : -1;
+        $minNum = $desplazamiento === 1 ? $newNum : ($oldNum + 1);
+        $maxNum = $desplazamiento === 1 ? ($oldNum - 1) : $newNum;
+
+        $afectados = ValidacionDistribucionData::get_tickets_por_prefijo_y_rango_for_update($prefijo, $minNum, $maxNum);
+        // Excluir el ticket origen por seguridad.
+        $afectados = array_values(array_filter(
+            $afectados,
+            fn (object $t): bool => (int) $t->id !== $idTicketOrigen
+        ));
+
+        $idsRango = array_map(fn (object $t): int => (int) $t->id, $afectados);
+        $idsVerificar = array_values(array_unique(array_merge([$idTicketOrigen], $idsRango)));
+
+        $bloqueos = ValidacionDistribucionData::get_bloqueos_tickets($idsVerificar);
+        if (! empty($bloqueos)) {
+            $detalles = array_map(
+                fn (array $b): string => "Ticket {$b['ticket_correlativo']} ({$b['tipo']} {$b['codigo']}: {$b['motivo']})",
+                $bloqueos
+            );
+
+            return self::errorResponse(
+                'No se puede reordenar el correlativo porque hay ticket(s) valorizados o con valorización viva en el rango afectado: '.implode('; ', $detalles).'.',
+                422,
+                ['bloqueos' => $bloqueos]
+            );
+        }
+
+        // Ordenar afectados: DESC si desplaza +1, ASC si desplaza -1.
+        usort($afectados, function (object $a, object $b) use ($desplazamiento): int {
+            $na = (int) $a->numero_correlativo;
+            $nb = (int) $b->numero_correlativo;
+
+            return $desplazamiento === 1 ? ($nb <=> $na) : ($na <=> $nb);
+        });
+
+        // 1) Liberar correlativo del origen con valor temporal único.
+        ValidacionDistribucionData::actualizar_ticket_correlativo($idTicketOrigen, 'TMP-'.$idTicketOrigen);
+
+        $reordenados = [];
+
+        // 2) Desplazar los tickets afectados evitando colisiones.
+        foreach ($afectados as $t) {
+            $idT = (int) $t->id;
+            $numAnt = (int) $t->numero_correlativo;
+            $corrAnt = (string) $t->correlativo;
+            $numNuevo = $numAnt + $desplazamiento;
+            $corrNuevo = $prefijo.'-'.$numNuevo;
+
+            ValidacionDistribucionData::actualizar_ticket_correlativo($idT, $corrNuevo, $numNuevo);
+
+            $reordenados[] = [
+                'id_ticket_balanza' => $idT,
+                'correlativo_anterior' => $corrAnt,
+                'correlativo_nuevo' => $corrNuevo,
+                'numero_anterior' => $numAnt,
+                'numero_nuevo' => $numNuevo,
+                'es_origen' => false,
+            ];
+        }
+
+        // 3) Asignar nuevo correlativo al ticket origen.
+        $nuevoCorrelativoOrigen = $prefijo.'-'.$newNum;
+        ValidacionDistribucionData::actualizar_ticket_correlativo($idTicketOrigen, $nuevoCorrelativoOrigen, $newNum);
+
+        array_unshift($reordenados, [
+            'id_ticket_balanza' => $idTicketOrigen,
+            'correlativo_anterior' => $correlativoActual,
+            'correlativo_nuevo' => $nuevoCorrelativoOrigen,
+            'numero_anterior' => $oldNum,
+            'numero_nuevo' => $newNum,
+            'es_origen' => true,
+        ]);
+
+        // 4) Auditoría en `lote_mineral.log_cambios`.
+        $cambiosLog = array_map(
+            fn (array $item): array => [
+                'campo_bd' => 'ticket_balanza.correlativo',
+                'campo' => $item['es_origen']
+                    ? "Correlativo ticket ({$etiquetaOrigen})"
+                    : "Reordenamiento ticket #{$item['id_ticket_balanza']}",
+                'valor_anterior' => $item['correlativo_anterior'],
+                'valor_nuevo' => $item['correlativo_nuevo'],
+            ],
+            $reordenados
+        );
+
+        $motivoFinal = $motivo !== null && trim($motivo) !== ''
+            ? trim($motivo)
+            : "Reordenamiento de correlativo de ticket ({$correlativoActual} → {$nuevoCorrelativoOrigen})";
+
+        $logEntry = RES_CambiosLog::crear($idEmpleado, $motivoFinal, $cambiosLog);
+        ValidacionDistribucionData::append_lote_log_cambios($idLoteOrigen, $logEntry);
+
+        return ApiResponse::success([
+            'prefijo' => $prefijo,
+            'correlativo_anterior' => $correlativoActual,
+            'correlativo_nuevo' => $nuevoCorrelativoOrigen,
+            'numero_anterior' => $oldNum,
+            'numero_nuevo' => $newNum,
+            'reordenados' => $reordenados,
+        ], "Correlativo actualizado de {$correlativoActual} a {$nuevoCorrelativoOrigen} (".count($reordenados).' ticket(s) ajustado(s)).');
+    }
+
+    /**
+     * Normaliza un valor según tipo para comparación y persistencia.
+     */
+    private static function normalizarValor(mixed $valor, string $type): mixed
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+
+        return match ($type) {
+            'int' => (int) $valor,
+            'date' => date('Y-m-d', strtotime((string) $valor)),
+            'datetime' => date('Y-m-d H:i:s', strtotime((string) $valor)),
+            default => trim((string) $valor),
+        };
+    }
+
+    /**
      * Validar un lote: trae peso, capacidad, suma de particiones y bandera puede_cerrar.
      */
     public static function get_validar_lote(int $idLote): array
     {
         $lote = ValidacionDistribucionData::get_lote_con_vehiculo($idLote);
         if (! $lote) {
-            return ApiResponse::error('No se encontró el lote o no tiene vehículo asociado.', 404);
+            return self::errorResponse('No se encontró el lote o no tiene vehículo asociado.', 404);
         }
 
         $suma = ValidacionDistribucionData::get_suma_peso_neto_particiones($idLote);
@@ -82,27 +516,22 @@ class ValidacionDistribucionService
      */
     public static function get_particion(int $idParticion): array
     {
-        $particion = ParticionLoteMineral::find($idParticion);
+        $particion = ValidacionDistribucionData::get_particion_hydrated($idParticion);
         if (! $particion) {
-            return ApiResponse::error('No se encontró la partición.', 404);
+            return self::errorResponse('No se encontró la partición.', 404);
         }
 
         return ApiResponse::success($particion, 'Partición obtenida correctamente.');
     }
 
     /**
-     * Crear una particion. El backend decide si es la primera (A) o subsiguiente (B+).
-     * Acepta payload vacio: los pesos se inicializan en 0 y la primera particion
-     * hereda la recepcion / ticket del lote; las siguientes crean una recepcion
-     * ficticia y un ticket auto-generado.
-     * Despues de crear, dispara auto-balance entre las particiones desbloqueadas
-     * del lote para igualar su peso_neto.
+     * Crear una partición.
      *
      * @param  array{
      *   peso_inicial?: float|null, fecha_hora_peso_inicial?: string|null,
      *   peso_final?: float|null, fecha_hora_peso_final?: string|null,
      *   peso_neto?: float|null,
-     *   recepcion?: array{id_vehiculo?: int|null, id_conductor?: int|null, id_sucursal?: int|null, fecha_hora_ingreso?: string|null, id_vehiculo_carreta?: int|null, id_empresa_transporte?: int|null, id_tipo_vehiculo?: int|null},
+     *   recepcion?: array{id_vehiculo?: int|null, id_conductor?: int|null, id_sucursal?: int|null, fecha_hora_ingreso?: string|null, fecha_hora_salida?: string|null, id_vehiculo_carreta?: int|null, id_empresa_transporte?: int|null, id_tipo_vehiculo?: int|null},
      *   id_empleado_registro?: int|null
      * }  $data
      */
@@ -111,50 +540,37 @@ class ValidacionDistribucionService
         try {
             DB::beginTransaction();
 
-            // Lock pessimista sobre el lote para evitar que dos requests
-            // concurrentes para el mismo lote "sin particiones" ambos detecten
-            // esPrimera=true y generen duplicados.
-            $lote = DB::table('lote_mineral')->where('id', $idLote)->lockForUpdate()->first();
+            $lote = ValidacionDistribucionData::get_lote_for_update($idLote);
             if (! $lote) {
                 DB::rollBack();
 
-                return ApiResponse::error('No se encontró el lote.', 404);
+                return self::errorResponse('No se encontró el lote.', 404);
+            }
+
+            $motivoBloqueo = self::motivoBloqueoLote($lote, $idLote);
+            if ($motivoBloqueo !== null) {
+                DB::rollBack();
+
+                return self::errorResponse($motivoBloqueo, 422);
             }
 
             $countExistentes = ValidacionDistribucionData::count_particiones($idLote);
             $esPrimera = $countExistentes === 0;
 
-            // Definicion de cuanto se creara: 2 particiones si es la primera,
-            // 1 si no. Cada una con su propia (idRecepcion, idTicket, letra).
-            $creaciones = []; // cada item: ['letra' => string, 'idRecepcion' => int|null, 'idTicket' => int|null]
+            $creaciones = [];
             $estadoPart = EstadoBase::Activo;
 
             if ($esPrimera) {
-                // Particion A: copia de la recepcion original con es_ficticia=true
-                // y reusa el ticket del lote padre (mismo id_ticket_balanza).
-                // Esto permite que editar la recepcion de la particion NO toque
-                // la original, y mantiene el mismo ticket/correlativo visible
-                // en la UI para que el operador vincule las dos filas.
-                // Si el lote padre nunca tuvo ticket, la A queda con idTicket=null;
-                // el ticket se asigna al validar la particion (igual que B+).
                 $parentRecepcion = $lote->id_recepcion_unidad !== null
-                    ? DB::table('recepcion_unidad')->where('id', $lote->id_recepcion_unidad)->first()
+                    ? ValidacionDistribucionData::get_recepcion_raw((int) $lote->id_recepcion_unidad)
                     : null;
 
-                // Datos explicitos del operador (van en el payload `recepcion`).
-                // Si vienen, GANAN sobre lo heredado: asi una particion puede
-                // tener su propio proveedor, empresa o tipo de vehiculo.
                 $recepcionInput = $data['recepcion'] ?? [];
 
                 if ($parentRecepcion) {
                     $copia = $parentRecepcion;
                     unset($copia->id);
                     $copia->es_recepcion_ficticia = 1;
-                    // La copia es la unidad técnica que hospeda la partición A
-                    // (el mismo viaje), NO una programación. Si hereda
-                    // es_programacion = 1 aparece duplicada en la lista de
-                    // Programar Recepción (mismo vehículo, guías y fecha
-                    // estimada), porque esa lista filtra por es_programacion.
                     $copia->es_programacion = 0;
                     $copia->created_at = now();
                     $copia->estado = 'Fuera de Planta';
@@ -167,11 +583,12 @@ class ValidacionDistribucionService
                             $copiaArr[$campo] = (int) $recepcionInput[$campo];
                         }
                     }
-                    // El proveedor de la particion se hereda del LOTE PADRE (no
-                    // del operador). Como `recepcion_unidad` ya no tiene la
-                    // columna `id_proveedor_minero`, se registra en la tabla
-                    // puente `proveedor_recepcion` de la recepcion ficticia.
-                    $proveedorHeredado = self::proveedorHeredado($lote, $lote->id_recepcion_unidad !== null ? (int) $lote->id_recepcion_unidad : null);
+
+                    $proveedorHeredado = self::proveedorHeredado(
+                        $lote,
+                        $lote->id_recepcion_unidad !== null ? (int) $lote->id_recepcion_unidad : null
+                    );
+
                     if (! empty($recepcionInput['fecha_hora_ingreso'])) {
                         $copiaArr['fecha_hora_ingreso'] = date('Y-m-d H:i:s', strtotime($recepcionInput['fecha_hora_ingreso']));
                     }
@@ -179,31 +596,27 @@ class ValidacionDistribucionService
                         $copiaArr['fecha_hora_salida'] = date('Y-m-d H:i:s', strtotime($recepcionInput['fecha_hora_salida']));
                     }
 
-                    $idRecepA = DB::table('recepcion_unidad')->insertGetId($copiaArr);
-                    self::registrarProveedorRecepcion($idRecepA, $proveedorHeredado);
+                    $idRecepA = ValidacionDistribucionData::insert_recepcion_unidad($copiaArr);
+                    ValidacionDistribucionData::registrar_proveedor_recepcion($idRecepA, $proveedorHeredado);
                 } else {
-                    // Sin recepcion padre: caer al patron de la rama else.
-                    $idRecepA = self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
+                    $idRecepA = (int) self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
                 }
 
                 $creaciones[] = [
-                    'letra' => self::letraPara($countExistentes + 0),
+                    'letra' => self::letraPara($countExistentes),
                     'idRecepcion' => $idRecepA,
                     'idTicket' => $lote->id_ticket_balanza,
                 ];
 
-                // Particion B: sin ticket al crear. Se asigna al validar.
-                $idRecepB = self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
+                $idRecepB = (int) self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
                 $creaciones[] = [
                     'letra' => self::letraPara($countExistentes + 1),
                     'idRecepcion' => $idRecepB,
                     'idTicket' => null,
                 ];
             } else {
-                // Rama B+: 1 sola particion con recepcion ficticia nueva y sin ticket.
-                // El ticket se asigna al validar la particion o el lote padre.
                 $recepcionInput = $data['recepcion'] ?? [];
-                $idRecep = self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
+                $idRecep = (int) self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
                 $creaciones[] = [
                     'letra' => self::letraPara($countExistentes),
                     'idRecepcion' => $idRecep,
@@ -226,7 +639,7 @@ class ValidacionDistribucionService
 
             $idsCreadas = [];
             foreach ($creaciones as $c) {
-                $idPart = DB::table('particion_lote_mineral')->insertGetId([
+                $idPart = ValidacionDistribucionData::insert_particion([
                     'id_lote_mineral' => $idLote,
                     'id_ticket_balanza' => $c['idTicket'],
                     'id_recepcion_unidad' => $c['idRecepcion'],
@@ -243,7 +656,7 @@ class ValidacionDistribucionService
             }
 
             if ((int) $lote->tiene_particion === 0) {
-                DB::table('lote_mineral')->where('id', $idLote)->update([
+                ValidacionDistribucionData::update_lote_fields($idLote, [
                     'tiene_particion' => 1,
                 ]);
             }
@@ -252,7 +665,7 @@ class ValidacionDistribucionService
         } catch (\Throwable $e) {
             DB::rollBack();
 
-            return ApiResponse::error('Error al crear la partición: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al crear la partición: '.$e->getMessage(), 500);
         }
 
         self::recalcularPesosNoBloqueadas($idLote);
@@ -287,18 +700,9 @@ class ValidacionDistribucionService
     }
 
     /**
-     * Datos de la recepcion que hereda la particion cuando el operador NO los
-     * informa en el payload.
+     * Datos de la recepción que hereda una partición ficticia desde su lote padre.
      *
-     * Una particion es el mismo viaje que su lote padre, solo cambia el
-     * pesaje: por eso la recepcion ficticia hereda vehiculo, carreta,
-     * conductor, empresa de transporte, tipo de vehiculo, proveedor y guias.
-     *
-     * El proveedor se resuelve con esta prioridad (regla de negocio):
-     *   1. el del LOTE PADRE (`lote_mineral.id_proveedor_minero`)
-     *   2. el proveedor principal de la recepcion padre
-     *
-     * @return array{id_vehiculo: int|null, id_vehiculo_carreta: int|null, id_conductor: int|null, id_empresa_transporte: int|null, id_tipo_vehiculo: int|null, id_proveedor_minero: int|null, id_sucursal: int|null, guias: ?array}
+     * @return array{id_vehiculo: int|null, id_vehiculo_carreta: int|null, id_conductor: int|null, id_empresa_transporte: int|null, id_tipo_vehiculo: int|null, id_proveedor_minero: int|null, id_sucursal: int|null}
      */
     private static function datosRecepcionHeredados(object $lote): array
     {
@@ -310,7 +714,6 @@ class ValidacionDistribucionService
             'id_tipo_vehiculo' => null,
             'id_proveedor_minero' => null,
             'id_sucursal' => null,
-            'guias' => null,
         ];
 
         $idProveedorLote = $lote->id_proveedor_minero !== null
@@ -323,10 +726,7 @@ class ValidacionDistribucionService
             return $heredado;
         }
 
-        $padre = DB::table('recepcion_unidad')
-            ->where('id', $lote->id_recepcion_unidad)
-            ->first();
-
+        $padre = ValidacionDistribucionData::get_recepcion_raw((int) $lote->id_recepcion_unidad);
         if ($padre === null) {
             $heredado['id_proveedor_minero'] = $idProveedorLote;
 
@@ -339,34 +739,14 @@ class ValidacionDistribucionService
         $heredado['id_empresa_transporte'] = $padre->id_empresa_transporte !== null ? (int) $padre->id_empresa_transporte : null;
         $heredado['id_tipo_vehiculo'] = $padre->id_tipo_vehiculo !== null ? (int) $padre->id_tipo_vehiculo : null;
         $heredado['id_sucursal'] = $padre->id_sucursal !== null ? (int) $padre->id_sucursal : null;
-        $heredado['guias'] = self::decodificarGuias($padre->guias ?? null);
         $heredado['id_proveedor_minero'] = $idProveedorLote
-            ?? self::proveedorPrincipalRecepcion((int) $padre->id);
+            ?? ValidacionDistribucionData::get_proveedor_principal_recepcion((int) $padre->id);
 
         return $heredado;
     }
 
     /**
-     * Proveedor principal de una recepción (el primero de `proveedor_recepcion`).
-     */
-    private static function proveedorPrincipalRecepcion(?int $idRecepcion): ?int
-    {
-        if ($idRecepcion === null || $idRecepcion <= 0) {
-            return null;
-        }
-
-        $id = DB::table('proveedor_recepcion')
-            ->where('id_recepcion_unidad', $idRecepcion)
-            ->orderBy('id')
-            ->value('id_proveedor_minero');
-
-        return $id !== null ? (int) $id : null;
-    }
-
-    /**
-     * Proveedor que hereda una partición: el del LOTE PADRE (regla de negocio).
-     * Si el lote todavía no tiene proveedor, se usa el proveedor principal de
-     * la recepción padre como fallback.
+     * Proveedor que hereda una partición desde el lote padre.
      */
     private static function proveedorHeredado(object $lote, ?int $idRecepcionPadre): ?int
     {
@@ -374,57 +754,11 @@ class ValidacionDistribucionService
             return (int) $lote->id_proveedor_minero;
         }
 
-        return self::proveedorPrincipalRecepcion($idRecepcionPadre);
-    }
-
-    /**
-     * Registrar el proveedor heredado en la tabla puente `proveedor_recepcion`
-     * de una recepción (el proveedor ya no vive en `recepcion_unidad`).
-     */
-    private static function registrarProveedorRecepcion(int $idRecepcion, ?int $idProveedor): void
-    {
-        DB::table('proveedor_recepcion')
-            ->where('id_recepcion_unidad', $idRecepcion)
-            ->delete();
-
-        if ($idProveedor === null || $idProveedor <= 0) {
-            return;
-        }
-
-        DB::table('proveedor_recepcion')->insert([
-            'id_recepcion_unidad' => $idRecepcion,
-            'id_proveedor_minero' => $idProveedor,
-        ]);
-    }
-
-    /**
-     * Decodificar el array JSON `guias` de una recepción.
-     *
-     * @return array<int, array<string, mixed>>|null
-     */
-    private static function decodificarGuias(mixed $valor): ?array
-    {
-        if (empty($valor)) {
-            return null;
-        }
-
-        $arr = is_string($valor) ? (json_decode($valor, true) ?? null) : $valor;
-
-        return is_array($arr) ? $arr : null;
+        return ValidacionDistribucionData::get_proveedor_principal_recepcion($idRecepcionPadre);
     }
 
     /**
      * Crea una RecepcionUnidad ficticia nueva y devuelve el modelo creado.
-     * Si se pasa $recepcionInput explicito, usa esos campos; si no, deriva del lote.
-     *
-     * REGLA DE NEGOCIO (corrección bug id_sucursal NULL en particiones B+):
-     * Una particion pertenece al mismo lote que su padre, por lo tanto la recepcion
-     * ficticia debe heredar SIEMPRE la id_sucursal del padre. El input explicito solo
-     * puede SOBREESCRIBIR ese valor, nunca dejarlo en NULL por omision.
-     *
-     * La misma regla aplica al resto de datos del viaje (vehiculo, carreta,
-     * conductor, empresa, tipo de vehiculo y proveedor): si el operador no los
-     * informa, la recepcion ficticia los hereda del padre.
      */
     private static function crearRecepcionFicticia(
         object $lote,
@@ -432,22 +766,17 @@ class ValidacionDistribucionService
         ?array $recepcionInput = null
     ): RecepcionUnidad {
         $heredado = self::datosRecepcionHeredados($lote);
-
-        // Resolucion unica de id_sucursal: input explicito gana; si no, hereda del padre.
         $idSucursalPadre = $heredado['id_sucursal'];
 
+        $idEmpleadoRegistro = (int) ($data['id_empleado_registro'] ?? auth()->id() ?? 0);
+        if ($idEmpleadoRegistro === 0 && $lote->id_recepcion_unidad !== null) {
+            $idEmpleadoRegistro = ValidacionDistribucionData::get_empleado_recepcion((int) $lote->id_recepcion_unidad) ?? 1;
+        }
+        if ($idEmpleadoRegistro === 0) {
+            $idEmpleadoRegistro = 1;
+        }
+
         if ($recepcionInput === null) {
-            $idEmpleadoRegistro = (int) ($data['id_empleado_registro'] ?? auth()->id() ?? 0);
-            if ($idEmpleadoRegistro === 0 && $idSucursalPadre !== null) {
-                // Fallback consistente: si no hay empleado, tomamos el del padre via el mismo id_recepcion.
-                $padreEmpleado = DB::table('recepcion_unidad')
-                    ->where('id', $lote->id_recepcion_unidad)
-                    ->value('id_empleado_recepcion');
-                $idEmpleadoRegistro = (int) ($padreEmpleado ?? 1);
-            }
-            if ($idEmpleadoRegistro === 0) {
-                $idEmpleadoRegistro = 1;
-            }
             $fechaIngreso = now()->toDateTimeString();
             $idVehiculo = $heredado['id_vehiculo'];
             $idVehiculoCarreta = $heredado['id_vehiculo_carreta'];
@@ -455,34 +784,16 @@ class ValidacionDistribucionService
             $idSucursal = $idSucursalPadre;
             $idEmpresaTransporte = $heredado['id_empresa_transporte'];
             $idTipoVehiculo = $heredado['id_tipo_vehiculo'];
-            $idProveedorMinero = $heredado['id_proveedor_minero'];
-            $segundaPlaca = null;
         } else {
-            $idEmpleadoRegistro = (int) ($data['id_empleado_registro'] ?? auth()->id() ?? 0);
-            if ($idEmpleadoRegistro === 0) {
-                $idEmpleadoRegistro = 1;
-            }
             $fechaIngreso = ! empty($recepcionInput['fecha_hora_ingreso'])
                 ? date('Y-m-d H:i:s', strtotime($recepcionInput['fecha_hora_ingreso']))
                 : now()->toDateTimeString();
-            // Input explicito gana; si NO viene, hereda del padre (nunca NULL).
             $idVehiculo = ! empty($recepcionInput['id_vehiculo']) ? (int) $recepcionInput['id_vehiculo'] : $heredado['id_vehiculo'];
             $idVehiculoCarreta = ! empty($recepcionInput['id_vehiculo_carreta']) ? (int) $recepcionInput['id_vehiculo_carreta'] : $heredado['id_vehiculo_carreta'];
             $idConductor = ! empty($recepcionInput['id_conductor']) ? (int) $recepcionInput['id_conductor'] : $heredado['id_conductor'];
-            // FIX: input explicito gana; si NO viene, hereda del padre (nunca NULL).
-            $idSucursal = ! empty($recepcionInput['id_sucursal'])
-                ? (int) $recepcionInput['id_sucursal']
-                : $idSucursalPadre;
-            // Estos tres si se descarten: el DTO los declara y el operador puede
-            // querer una partición con su propio empresa/tipo.
-            $idEmpresaTransporte = ! empty($recepcionInput['id_empresa_transporte'])
-                ? (int) $recepcionInput['id_empresa_transporte']
-                : $heredado['id_empresa_transporte'];
-            $idTipoVehiculo = ! empty($recepcionInput['id_tipo_vehiculo'])
-                ? (int) $recepcionInput['id_tipo_vehiculo']
-                : $heredado['id_tipo_vehiculo'];
-            // El proveedor NO lo elige el operador: se hereda del LOTE PADRE.
-            $idProveedorMinero = $heredado['id_proveedor_minero'];
+            $idSucursal = ! empty($recepcionInput['id_sucursal']) ? (int) $recepcionInput['id_sucursal'] : $idSucursalPadre;
+            $idEmpresaTransporte = ! empty($recepcionInput['id_empresa_transporte']) ? (int) $recepcionInput['id_empresa_transporte'] : $heredado['id_empresa_transporte'];
+            $idTipoVehiculo = ! empty($recepcionInput['id_tipo_vehiculo']) ? (int) $recepcionInput['id_tipo_vehiculo'] : $heredado['id_tipo_vehiculo'];
         }
 
         $recepcion = RecepcionUnidad::create([
@@ -507,13 +818,10 @@ class ValidacionDistribucionService
             'id_empleado_autoriza' => null,
             'es_programacion' => 0,
             'fecha_estimada_llegada' => null,
-            // Las guías viajan con la unidad: se heredan del array JSON del padre.
-            'guias' => $heredado['guias'],
             'es_recepcion_ficticia' => true,
         ]);
 
-        // El proveedor heredado vive en la tabla puente `proveedor_recepcion`.
-        self::registrarProveedorRecepcion((int) $recepcion->id, $idProveedorMinero);
+        ValidacionDistribucionData::registrar_proveedor_recepcion((int) $recepcion->id, $heredado['id_proveedor_minero']);
 
         return $recepcion;
     }
@@ -533,7 +841,7 @@ class ValidacionDistribucionService
             incluirPrefijo: false,
         );
 
-        return DB::table('ticket_balanza')->insertGetId([
+        return ValidacionDistribucionData::insert_ticket_balanza([
             'correlativo' => $ticketData['correlativo'],
             'numero_correlativo' => $ticketData['numero_correlativo'],
             'created_at' => now(),
@@ -541,7 +849,7 @@ class ValidacionDistribucionService
     }
 
     /**
-     * Registrar peso inicial de una particion B+ (crea ticket_balanza).
+     * Registrar peso inicial de una partición (crea ticket_balanza).
      *
      * @param  array{peso_inicial: float, fecha_hora_peso_inicial: string}  $data
      */
@@ -549,51 +857,33 @@ class ValidacionDistribucionService
     {
         $particion = ParticionLoteMineral::find($idParticion);
         if (! $particion) {
-            return ApiResponse::error('No se encontró la partición.', 404);
+            return self::errorResponse('No se encontró la partición.', 404);
         }
         if ($particion->id_ticket_balanza !== null) {
-            return ApiResponse::error('La partición ya tiene un ticket de balanza asignado.', 422);
+            return self::errorResponse('La partición ya tiene un ticket de balanza asignado.', 422);
         }
 
         try {
-            DB::beginTransaction();
-
-            $correlativoTicketData = CorrelativoHelper::generar(
-                tabla: 'ticket_balanza',
-                prefijo: '',
-                filtros: [],
-                longitudCeros: 0,
-                reseteo: Periodo::Diario,
-                formatoFecha: 'dmy',
-                incluirPrefijo: false,
-            );
-
-            $ticketId = DB::table('ticket_balanza')->insertGetId([
-                'correlativo' => $correlativoTicketData['correlativo'],
-                'numero_correlativo' => $correlativoTicketData['numero_correlativo'],
-                'created_at' => now(),
-            ]);
-
-            DB::table('particion_lote_mineral')->where('id', $idParticion)->update([
-                'id_ticket_balanza' => $ticketId,
-                'peso_inicial' => (float) $data['peso_inicial'],
-                'fecha_hora_peso_inicial' => date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_inicial'])),
-            ]);
-
-            DB::commit();
+            DB::transaction(function () use ($idParticion, $data): void {
+                $ticketId = self::crearTicketBalanza();
+                ValidacionDistribucionData::update_particion_fields($idParticion, [
+                    'id_ticket_balanza' => $ticketId,
+                    'peso_inicial' => (float) $data['peso_inicial'],
+                    'fecha_hora_peso_inicial' => date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_inicial'])),
+                ]);
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al registrar peso inicial: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al registrar peso inicial: '.$e->getMessage(), 500);
         }
 
-        $particion = ParticionLoteMineral::find($idParticion);
-
-        return ApiResponse::success($particion, 'Peso inicial registrado correctamente.');
+        return ApiResponse::success(
+            ValidacionDistribucionData::get_particion_hydrated($idParticion),
+            'Peso inicial registrado correctamente.'
+        );
     }
 
     /**
-     * Registrar peso final de una particion B+.
+     * Registrar peso final de una partición.
      *
      * @param  array{peso_final: float, fecha_hora_peso_final: string}  $data
      */
@@ -601,128 +891,142 @@ class ValidacionDistribucionService
     {
         $particion = ParticionLoteMineral::find($idParticion);
         if (! $particion) {
-            return ApiResponse::error('No se encontró la partición.', 404);
+            return self::errorResponse('No se encontró la partición.', 404);
         }
 
         $pesoFinal = (float) $data['peso_final'];
         $pesoNeto = round(((float) $particion->peso_inicial) - $pesoFinal, 2);
 
-        DB::table('particion_lote_mineral')->where('id', $idParticion)->update([
+        ValidacionDistribucionData::update_particion_fields($idParticion, [
             'peso_final' => $pesoFinal,
             'fecha_hora_peso_final' => date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_final'])),
             'peso_neto' => $pesoNeto,
             'estado' => EstadoBase::Inactivo->value,
         ]);
 
-        $particion = ParticionLoteMineral::find($idParticion);
-
-        return ApiResponse::success($particion, 'Peso final registrado correctamente.');
+        return ApiResponse::success(
+            ValidacionDistribucionData::get_particion_hydrated($idParticion),
+            'Peso final registrado correctamente.'
+        );
     }
 
     /**
-     * Actualizar una particion (pesos, fechas, bloqueo, estado, recepción).
-     * El backend es "tonto": persiste exactamente lo que el frontend le manda.
-     * El frontend se encarga del auto-ajuste within-partition y del re-balance
-     * cross-partition. Aqui NO se hace ningun calculo.
+     * Actualizar una partición (pesos, fechas, bloqueo, estado, campos alternos y recepción).
+     * Bloquea si el lote padre está valorizado o tiene valorización viva.
      *
      * @param  array{
-     *   peso_inicial?: float, peso_final?: float, peso_neto?: float,
-     *   fecha_hora_peso_inicial?: string, fecha_hora_peso_final?: string,
-     *   es_bloqueado?: bool, estado?: string,
-     *   recepcion?: array{id_vehiculo?: int|null, id_conductor?: int|null, id_sucursal?: int|null, id_empresa_transporte?: int|null, id_tipo_vehiculo?: int|null, fecha_hora_ingreso?: string|null}
+     *   peso_inicial?: float|null, peso_final?: float|null, peso_neto?: float|null,
+     *   fecha_hora_peso_inicial?: string|null, fecha_hora_peso_final?: string|null,
+     *   es_bloqueado?: bool|null, estado?: string|null,
+     *   con_codigo_temporal?: bool|null, muestreo_confirmado?: bool|null,
+     *   recepcion?: array{id_vehiculo?: int|null, id_vehiculo_carreta?: int|null, id_conductor?: int|null, id_sucursal?: int|null, id_empresa_transporte?: int|null, id_tipo_vehiculo?: int|null, fecha_hora_ingreso?: string|null, fecha_hora_salida?: string|null}|null
      * }  $data
      */
     public static function update_particion(int $idParticion, array $data): array
     {
         $particion = ParticionLoteMineral::find($idParticion);
         if (! $particion) {
-            return ApiResponse::error('No se encontró la partición.', 404);
+            return self::errorResponse('No se encontró la partición.', 404);
         }
 
         $idLote = (int) $particion->id_lote_mineral;
         $estadoAnterior = (string) ($particion->estado?->value ?? '');
-        $bloqueadoAnterior = ValidacionDistribucionData::has_column_es_bloqueado()
-            ? (bool) $particion->es_bloqueado
-            : false;
+        $hasBloqueadoCol = ValidacionDistribucionData::has_column_es_bloqueado();
+        $bloqueadoAnterior = $hasBloqueadoCol ? (bool) $particion->es_bloqueado : false;
         $estadoCambio = false;
         $bloqueoCambio = false;
 
         try {
-            DB::beginTransaction();
+            $error = DB::transaction(function () use (
+                $idParticion,
+                $idLote,
+                $particion,
+                $data,
+                $estadoAnterior,
+                $bloqueadoAnterior,
+                $hasBloqueadoCol,
+                &$estadoCambio,
+                &$bloqueoCambio
+            ): ?array {
+                $lotePadre = ValidacionDistribucionData::get_lote_for_update($idLote);
+                if (! $lotePadre) {
+                    return self::errorResponse('No se encontró el lote padre de la partición.', 404);
+                }
 
-            $updateFields = [];
-            if (array_key_exists('peso_inicial', $data) && $data['peso_inicial'] !== null) {
-                $updateFields['peso_inicial'] = round((float) $data['peso_inicial'], 2);
-            }
-            if (array_key_exists('peso_final', $data) && $data['peso_final'] !== null) {
-                $updateFields['peso_final'] = round((float) $data['peso_final'], 2);
-            }
-            if (array_key_exists('peso_neto', $data) && $data['peso_neto'] !== null) {
-                $updateFields['peso_neto'] = round((float) $data['peso_neto'], 2);
-            }
-            if (array_key_exists('fecha_hora_peso_inicial', $data) && $data['fecha_hora_peso_inicial'] !== null) {
-                $updateFields['fecha_hora_peso_inicial'] = date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_inicial']));
-            }
-            if (array_key_exists('fecha_hora_peso_final', $data) && $data['fecha_hora_peso_final'] !== null) {
-                $updateFields['fecha_hora_peso_final'] = date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_final']));
-            }
-            if (array_key_exists('es_bloqueado', $data) && ValidacionDistribucionData::has_column_es_bloqueado()) {
-                $nuevoBloqueado = $data['es_bloqueado'] ? true : false;
-                if ($nuevoBloqueado !== $bloqueadoAnterior) {
-                    $bloqueoCambio = true;
+                $motivoBloqueo = self::motivoBloqueoLote($lotePadre, $idLote);
+                if ($motivoBloqueo !== null) {
+                    return self::errorResponse($motivoBloqueo, 422);
                 }
-                $updateFields['es_bloqueado'] = $nuevoBloqueado ? 1 : 0;
-            }
-            if (array_key_exists('estado', $data) && $data['estado'] !== null) {
-                if ((string) $data['estado'] !== $estadoAnterior) {
-                    $estadoCambio = true;
-                }
-                $updateFields['estado'] = $data['estado'];
-            }
 
-            if (! empty($updateFields)) {
-                DB::table('particion_lote_mineral')->where('id', $idParticion)->update($updateFields);
-            }
+                $updateFields = [];
+                if (array_key_exists('peso_inicial', $data) && $data['peso_inicial'] !== null) {
+                    $updateFields['peso_inicial'] = round((float) $data['peso_inicial'], 2);
+                }
+                if (array_key_exists('peso_final', $data) && $data['peso_final'] !== null) {
+                    $updateFields['peso_final'] = round((float) $data['peso_final'], 2);
+                }
+                if (array_key_exists('peso_neto', $data) && $data['peso_neto'] !== null) {
+                    $updateFields['peso_neto'] = round((float) $data['peso_neto'], 2);
+                }
+                if (array_key_exists('fecha_hora_peso_inicial', $data) && $data['fecha_hora_peso_inicial'] !== null) {
+                    $updateFields['fecha_hora_peso_inicial'] = date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_inicial']));
+                }
+                if (array_key_exists('fecha_hora_peso_final', $data) && $data['fecha_hora_peso_final'] !== null) {
+                    $updateFields['fecha_hora_peso_final'] = date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_final']));
+                }
+                if (array_key_exists('es_bloqueado', $data) && $hasBloqueadoCol) {
+                    $nuevoBloqueado = (bool) $data['es_bloqueado'];
+                    if ($nuevoBloqueado !== $bloqueadoAnterior) {
+                        $bloqueoCambio = true;
+                    }
+                    $updateFields['es_bloqueado'] = $nuevoBloqueado ? 1 : 0;
+                }
+                if (array_key_exists('estado', $data) && $data['estado'] !== null) {
+                    if ((string) $data['estado'] !== $estadoAnterior) {
+                        $estadoCambio = true;
+                    }
+                    $updateFields['estado'] = $data['estado'];
+                }
+                if (array_key_exists('con_codigo_temporal', $data) && $data['con_codigo_temporal'] !== null) {
+                    $updateFields['con_codigo_temporal'] = $data['con_codigo_temporal'] ? 1 : 0;
+                }
+                if (array_key_exists('muestreo_confirmado', $data) && $data['muestreo_confirmado'] !== null) {
+                    $updateFields['muestreo_confirmado'] = $data['muestreo_confirmado'] ? 1 : 0;
+                }
 
-            if (array_key_exists('recepcion', $data) && is_array($data['recepcion']) && $particion->id_recepcion_unidad !== null) {
-                $recepUpdate = [];
-                $recep = $data['recepcion'];
-                if (array_key_exists('id_vehiculo', $recep)) {
-                    $recepUpdate['id_vehiculo'] = ! empty($recep['id_vehiculo']) ? (int) $recep['id_vehiculo'] : null;
+                if (! empty($updateFields)) {
+                    ValidacionDistribucionData::update_particion_fields($idParticion, $updateFields);
                 }
-                if (array_key_exists('id_vehiculo_carreta', $recep)) {
-                    $recepUpdate['id_vehiculo_carreta'] = ! empty($recep['id_vehiculo_carreta']) ? (int) $recep['id_vehiculo_carreta'] : null;
-                }
-                if (array_key_exists('id_conductor', $recep)) {
-                    $recepUpdate['id_conductor'] = ! empty($recep['id_conductor']) ? (int) $recep['id_conductor'] : null;
-                }
-                if (array_key_exists('id_sucursal', $recep)) {
-                    $recepUpdate['id_sucursal'] = ! empty($recep['id_sucursal']) ? (int) $recep['id_sucursal'] : null;
-                }
-                if (array_key_exists('id_empresa_transporte', $recep)) {
-                    $recepUpdate['id_empresa_transporte'] = ! empty($recep['id_empresa_transporte']) ? (int) $recep['id_empresa_transporte'] : null;
-                }
-                if (array_key_exists('id_tipo_vehiculo', $recep)) {
-                    $recepUpdate['id_tipo_vehiculo'] = ! empty($recep['id_tipo_vehiculo']) ? (int) $recep['id_tipo_vehiculo'] : null;
-                }
-                // `id_proveedor_minero` NO se actualiza: el proveedor de una
-                // partición se hereda del LOTE PADRE y no es editable.
-                if (array_key_exists('fecha_hora_ingreso', $recep) && $recep['fecha_hora_ingreso'] !== null) {
-                    $recepUpdate['fecha_hora_ingreso'] = date('Y-m-d H:i:s', strtotime($recep['fecha_hora_ingreso']));
-                }
-                if (array_key_exists('fecha_hora_salida', $recep) && $recep['fecha_hora_salida'] !== null) {
-                    $recepUpdate['fecha_hora_salida'] = date('Y-m-d H:i:s', strtotime($recep['fecha_hora_salida']));
-                }
-                if (! empty($recepUpdate)) {
-                    DB::table('recepcion_unidad')->where('id', (int) $particion->id_recepcion_unidad)->update($recepUpdate);
-                }
-            }
 
-            DB::commit();
+                if (array_key_exists('recepcion', $data) && is_array($data['recepcion']) && $particion->id_recepcion_unidad !== null) {
+                    $recepUpdate = [];
+                    $recep = $data['recepcion'];
+
+                    foreach (self::CAMPOS_RECEPCION_ENTEROS as $campo) {
+                        if (array_key_exists($campo, $recep)) {
+                            $recepUpdate[$campo] = ! empty($recep[$campo]) ? (int) $recep[$campo] : null;
+                        }
+                    }
+                    if (array_key_exists('fecha_hora_ingreso', $recep) && $recep['fecha_hora_ingreso'] !== null) {
+                        $recepUpdate['fecha_hora_ingreso'] = date('Y-m-d H:i:s', strtotime($recep['fecha_hora_ingreso']));
+                    }
+                    if (array_key_exists('fecha_hora_salida', $recep) && $recep['fecha_hora_salida'] !== null) {
+                        $recepUpdate['fecha_hora_salida'] = date('Y-m-d H:i:s', strtotime($recep['fecha_hora_salida']));
+                    }
+
+                    if (! empty($recepUpdate)) {
+                        ValidacionDistribucionData::update_recepcion_fields((int) $particion->id_recepcion_unidad, $recepUpdate);
+                    }
+                }
+
+                return null;
+            });
+
+            if ($error !== null) {
+                return $error;
+            }
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al actualizar la partición: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al actualizar la partición: '.$e->getMessage(), 500);
         }
 
         if ($estadoCambio || $bloqueoCambio) {
@@ -735,32 +1039,19 @@ class ValidacionDistribucionService
     }
 
     /**
-     * Redistribuye el peso_neto del lote entre las particiones NO bloqueadas
-     * y activas. Las bloqueadas conservan su peso actual.
-     *
-     * Reglas:
-     * - locked activas: conservadas.
-     * - unlocked activas: se reparte `lote.peso_neto - SUM(locked)` entre todas
-     *   equitativamente (la última recibe el ajuste por redondeo).
-     * - peso_final NO se modifica; peso_inicial se ajusta para mantener la
-     *   invariante `peso_inicial = peso_final + peso_neto`.
+     * Redistribuye el peso_neto del lote entre las particiones NO bloqueadas y activas.
      */
     public static function recalcularPesosNoBloqueadas(int $idLote): void
     {
-        $lote = DB::table('lote_mineral')->where('id', $idLote)->first();
+        $lote = ValidacionDistribucionData::get_lote_raw($idLote);
         if (! $lote) {
             return;
         }
 
         $totalLote = round((float) $lote->peso_neto, 2);
+        $particiones = ValidacionDistribucionData::get_particiones_activas_para_rebalanceo($idLote);
 
-        $particiones = DB::table('particion_lote_mineral')
-            ->select(['id', 'peso_neto', 'peso_final', 'es_bloqueado'])
-            ->where('id_lote_mineral', $idLote)
-            ->where('estado', EstadoBase::Activo->value)
-            ->get();
-
-        if ($particiones->isEmpty()) {
+        if (empty($particiones)) {
             return;
         }
 
@@ -811,22 +1102,19 @@ class ValidacionDistribucionService
             $pesoFinal = (float) $p->peso_final;
             $newInicial = round($pesoFinal + $newNeto, 2);
 
-            DB::table('particion_lote_mineral')
-                ->where('id', $p->id)
-                ->update([
-                    'peso_neto' => $newNeto,
-                    'peso_inicial' => $newInicial,
-                ]);
+            ValidacionDistribucionData::update_particion_fields((int) $p->id, [
+                'peso_neto' => $newNeto,
+                'peso_inicial' => $newInicial,
+            ]);
         }
     }
 
     /**
-     * DEPRECATED: el backend ya no hace auto-balance. El frontend se encarga.
-     * Esta función queda vacía para evitar errores de import en terceros.
+     * DEPRECATED: el backend ya no hace auto-balance.
      */
     public static function auto_balance_particiones(int $idLote, int $idPartExcluir = 0): void
     {
-        // No-op. El frontend es responsable del auto-balance.
+        // No-op.
     }
 
     /**
@@ -836,7 +1124,7 @@ class ValidacionDistribucionService
     {
         $data = ValidacionDistribucionData::get_ticket_balanza_particion($idParticion);
         if (! $data) {
-            return ApiResponse::error('No se encontró la información del ticket para la partición especificada.', 404);
+            return self::errorResponse('No se encontró la información del ticket para la partición especificada.', 404);
         }
 
         return ApiResponse::success($data, 'Ticket de balanza obtenido correctamente.');
@@ -849,7 +1137,7 @@ class ValidacionDistribucionService
     {
         $data = ValidacionDistribucionData::get_ticket_balanza_lote($idLote);
         if (! $data) {
-            return ApiResponse::error('No se encontró la información del ticket para el lote especificado.', 404);
+            return self::errorResponse('No se encontró la información del ticket para el lote especificado.', 404);
         }
 
         return ApiResponse::success($data, 'Ticket de balanza del lote obtenido correctamente.');
@@ -857,23 +1145,19 @@ class ValidacionDistribucionService
 
     /**
      * Evalua la factibilidad de validacion de un lote sin persistir.
-     * Reutilizado por validar_lote y validar_particion para evitar N+1.
      */
     public static function get_evaluacion_validacion_lote(int $idLote): array
     {
         $eval = ValidacionDistribucionData::get_evaluacion_validacion([$idLote]);
         if (! isset($eval[$idLote])) {
-            return ApiResponse::error('No se encontró el lote o no tiene particiones activas.', 404);
+            return self::errorResponse('No se encontró el lote o no tiene particiones activas.', 404);
         }
 
         return ApiResponse::success($eval[$idLote], 'Evaluación de validación obtenida correctamente.');
     }
 
     /**
-     * Valida una particion individual. El backend evalua el lote completo
-     * (incluyendo la suma de pesos netos) y solo persiste la marca si todo cumple.
-     * Si la particion no tiene ticket de balanza (caso B+ recien creada), se genera
-     * uno nuevo dentro de la misma transaccion.
+     * Valida una partición individual.
      *
      * @param  array{id_empleado: int}  $params
      */
@@ -883,26 +1167,26 @@ class ValidacionDistribucionService
 
         $particion = ParticionLoteMineral::find($idParticion);
         if (! $particion) {
-            return ApiResponse::error('No se encontró la partición.', 404);
+            return self::errorResponse('No se encontró la partición.', 404);
         }
         $idLote = (int) $particion->id_lote_mineral;
 
         $evaluaciones = ValidacionDistribucionData::get_evaluacion_validacion([$idLote]);
         $eval = $evaluaciones[$idLote] ?? null;
         if (! $eval || empty($eval['particiones'][$idParticion])) {
-            return ApiResponse::error('La partición no está activa o no pertenece a un lote evaluable.', 422);
+            return self::errorResponse('La partición no está activa o no pertenece a un lote evaluable.', 422);
         }
 
         $partEval = $eval['particiones'][$idParticion];
         if (! $partEval['cumple']) {
-            return ApiResponse::error('La partición no cumple los requisitos de validación.', 422, [
+            return self::errorResponse('La partición no cumple los requisitos de validación.', 422, [
                 'particion' => $partEval,
                 'lote_cumple_suma' => $eval['cumple_suma'],
             ]);
         }
 
         if (! $eval['cumple_suma']) {
-            return ApiResponse::error('La suma de pesos netos de las particiones no cuadra con el peso del lote padre.', 422, [
+            return self::errorResponse('La suma de pesos netos de las particiones no cuadra con el peso del lote padre.', 422, [
                 'diferencia_suma' => $eval['diferencia_suma'],
                 'suma_pesos_netos' => $eval['suma_pesos_netos'],
                 'peso_neto_lote' => $eval['peso_neto_lote'],
@@ -912,49 +1196,36 @@ class ValidacionDistribucionService
         $now = now()->toDateTimeString();
 
         try {
-            DB::beginTransaction();
+            DB::transaction(function () use ($idParticion, $particion, $idEmpleado, $now): void {
+                $updateFields = [
+                    'esta_validado' => 1,
+                    'id_empleado_valida' => $idEmpleado,
+                    'fecha_hora_validacion' => $now,
+                ];
 
-            $updateFields = [
-                'esta_validado' => 1,
-                'id_empleado_valida' => $idEmpleado,
-                'fecha_hora_validacion' => $now,
-            ];
+                if ($particion->id_ticket_balanza === null) {
+                    $updateFields['id_ticket_balanza'] = self::crearTicketBalanza();
+                }
 
-            // Si la particion es B+ (sin ticket), generamos uno dentro de la
-            // misma transaccion para que el response ya incluya el correlativo.
-            if ($particion->id_ticket_balanza === null) {
-                $updateFields['id_ticket_balanza'] = self::crearTicketBalanza();
-            }
+                $hasBloqueadoCol = ValidacionDistribucionData::has_column_es_bloqueado();
+                $estabaBloqueada = $hasBloqueadoCol ? (bool) $particion->es_bloqueado : true;
+                if ($hasBloqueadoCol && ! $estabaBloqueada) {
+                    $updateFields['es_bloqueado'] = 1;
+                }
 
-            // Bloqueo automatico al validar: si la particion NO estaba bloqueada,
-            // pasa a bloqueada para que futuros rebalances no alteren sus pesos
-            // ya definitivos. Solo aplica si la columna existe en la tabla.
-            $hasBloqueadoCol = ValidacionDistribucionData::has_column_es_bloqueado();
-            $estabaBloqueada = $hasBloqueadoCol ? (bool) $particion->es_bloqueado : true;
-            if ($hasBloqueadoCol && ! $estabaBloqueada) {
-                $updateFields['es_bloqueado'] = 1;
-            }
-
-            DB::table('particion_lote_mineral')->where('id', $idParticion)->update($updateFields);
-
-            DB::commit();
+                ValidacionDistribucionData::update_particion_fields($idParticion, $updateFields);
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al validar la partición: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al validar la partición: '.$e->getMessage(), 500);
         }
 
-        // Response hidratado con ticket_correlativo para que el frontend pueda
-        // mostrar el ticket nuevo sin un GET adicional.
         $actualizada = ValidacionDistribucionData::get_particion_hydrated($idParticion);
 
         return ApiResponse::success($actualizada, 'Partición validada correctamente.');
     }
 
     /**
-     * Valida un lote completo: marca todas sus particiones activas + el propio lote.
-     * Para cada particion sin ticket de balanza (caso B+), genera uno dentro de la
-     * misma transaccion para que el response incluya los correlativos nuevos.
+     * Valida un lote completo.
      *
      * @param  array{id_empleado: int}  $params
      */
@@ -962,19 +1233,19 @@ class ValidacionDistribucionService
     {
         $idEmpleado = (int) ($params['id_empleado'] ?? 0);
 
-        $lote = DB::table('lote_mineral')->where('id', $idLote)->first();
+        $lote = ValidacionDistribucionData::get_lote_raw($idLote);
         if (! $lote) {
-            return ApiResponse::error('No se encontró el lote.', 404);
+            return self::errorResponse('No se encontró el lote.', 404);
         }
 
         $evaluaciones = ValidacionDistribucionData::get_evaluacion_validacion([$idLote]);
         $eval = $evaluaciones[$idLote] ?? null;
         if (! $eval) {
-            return ApiResponse::error('No se pudo evaluar el lote.', 422);
+            return self::errorResponse('No se pudo evaluar el lote.', 422);
         }
 
         if (! $eval['lote_cumple']) {
-            return ApiResponse::error('El lote no cumple los requisitos de validación.', 422, [
+            return self::errorResponse('El lote no cumple los requisitos de validación.', 422, [
                 'evaluacion' => $eval,
             ]);
         }
@@ -983,52 +1254,27 @@ class ValidacionDistribucionService
         $idParticiones = array_map('intval', array_keys($eval['particiones']));
 
         try {
-            DB::beginTransaction();
+            DB::transaction(function () use ($idLote, $idParticiones, $idEmpleado, $now): void {
+                if (! empty($idParticiones)) {
+                    $partSinTicket = ValidacionDistribucionData::get_ids_particiones_sin_ticket($idParticiones);
+                    foreach ($partSinTicket as $idPart) {
+                        $newTicketId = self::crearTicketBalanza();
+                        ValidacionDistribucionData::update_particion_fields($idPart, [
+                            'id_ticket_balanza' => $newTicketId,
+                        ]);
+                    }
 
-            if (! empty($idParticiones)) {
-                // 1) Identificar particiones sin ticket y asignarles uno nuevo.
-                $partSinTicket = DB::table('particion_lote_mineral')
-                    ->whereIn('id', $idParticiones)
-                    ->whereNull('id_ticket_balanza')
-                    ->pluck('id')
-                    ->all();
-
-                foreach ($partSinTicket as $idPart) {
-                    $newTicketId = self::crearTicketBalanza();
-                    DB::table('particion_lote_mineral')
-                        ->where('id', (int) $idPart)
-                        ->update(['id_ticket_balanza' => $newTicketId]);
+                    ValidacionDistribucionData::marcar_particiones_validadas($idParticiones, $idEmpleado, $now);
                 }
 
-                // 2) Marcar todas como validadas (incluyendo las del paso 1).
-                //    Si la columna es_bloqueado existe, las no bloqueadas pasan
-                //    a bloqueadas para que el rebalance no altere pesos definitivos.
-                $placeholders = implode(',', array_fill(0, count($idParticiones), '?'));
-                $bloqueadoClause = ValidacionDistribucionData::has_column_es_bloqueado()
-                    ? ', es_bloqueado = 1'
-                    : '';
-                $bloqueadoWhere = ValidacionDistribucionData::has_column_es_bloqueado()
-                    ? ' AND (es_bloqueado = 0 OR es_bloqueado IS NULL)'
-                    : '';
-                DB::statement(
-                    "UPDATE particion_lote_mineral
-                     SET esta_validado = 1, id_empleado_valida = ?, fecha_hora_validacion = ?{$bloqueadoClause}
-                     WHERE id IN ({$placeholders}){$bloqueadoWhere}",
-                    array_merge([$idEmpleado, $now], $idParticiones)
-                );
-            }
-
-            DB::table('lote_mineral')->where('id', $idLote)->update([
-                'esta_validado' => 1,
-                'id_empleado_valida' => $idEmpleado,
-                'fecha_hora_validacion' => $now,
-            ]);
-
-            DB::commit();
+                ValidacionDistribucionData::update_lote_fields($idLote, [
+                    'esta_validado' => 1,
+                    'id_empleado_valida' => $idEmpleado,
+                    'fecha_hora_validacion' => $now,
+                ]);
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al validar el lote: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al validar el lote: '.$e->getMessage(), 500);
         }
 
         $evaluacionesPost = ValidacionDistribucionData::get_evaluacion_validacion([$idLote]);
@@ -1042,10 +1288,7 @@ class ValidacionDistribucionService
     }
 
     /**
-     * Validacion multiple: procesa cada lote individualmente.
-     * Solo persiste los lotes que cumplen; los que no cumplen se devuelven como omitidos.
-     * Para cada particion sin ticket (B+) dentro de los lotes validados, genera
-     * un ticket_balanza dentro de la misma transaccion y lo devuelve en `tickets_asignados`.
+     * Validación múltiple de lotes.
      *
      * @param  array{id_lotes: array<int, int>, id_empleado: int}  $data
      */
@@ -1059,86 +1302,57 @@ class ValidacionDistribucionService
         )));
 
         if (empty($idLotes)) {
-            return ApiResponse::error('No se proporcionaron lotes para validar.', 422);
+            return self::errorResponse('No se proporcionaron lotes para validar.', 422);
         }
 
         $evaluaciones = ValidacionDistribucionData::get_evaluacion_validacion($idLotes);
 
         $validados = [];
         $omitidos = [];
-        $ticketsAsignados = []; // mapa id_particion => ticket_correlativo
+        $ticketsAsignados = [];
 
         $now = now()->toDateTimeString();
 
         try {
-            DB::beginTransaction();
+            DB::transaction(function () use ($idLotes, $evaluaciones, $idEmpleado, $now, &$validados, &$omitidos, &$ticketsAsignados): void {
+                foreach ($idLotes as $idLote) {
+                    $eval = $evaluaciones[$idLote] ?? null;
+                    if (! $eval || ! $eval['lote_cumple']) {
+                        $omitidos[] = [
+                            'id_lote_mineral' => $idLote,
+                            'lote_correlativo' => $eval['lote_correlativo'] ?? null,
+                            'razones' => self::razonesDeEvaluacion($eval),
+                        ];
 
-            foreach ($idLotes as $idLote) {
-                $eval = $evaluaciones[$idLote] ?? null;
-                if (! $eval || ! $eval['lote_cumple']) {
-                    $omitidos[] = [
-                        'id_lote_mineral' => $idLote,
-                        'lote_correlativo' => $eval['lote_correlativo'] ?? null,
-                        'razones' => self::razonesDeEvaluacion($eval),
-                    ];
-
-                    continue;
-                }
-
-                $idParticiones = array_map('intval', array_keys($eval['particiones']));
-
-                if (! empty($idParticiones)) {
-                    // 1) Asignar tickets a las particiones B+ sin ticket.
-                    $partSinTicket = DB::table('particion_lote_mineral')
-                        ->whereIn('id', $idParticiones)
-                        ->whereNull('id_ticket_balanza')
-                        ->get(['id']);
-
-                    foreach ($partSinTicket as $p) {
-                        $newTicketId = self::crearTicketBalanza();
-                        DB::table('particion_lote_mineral')
-                            ->where('id', (int) $p->id)
-                            ->update(['id_ticket_balanza' => $newTicketId]);
-
-                        // Recuperar el correlativo del ticket recién creado.
-                        $correlativo = DB::table('ticket_balanza')
-                            ->where('id', $newTicketId)
-                            ->value('correlativo');
-                        $ticketsAsignados[(int) $p->id] = $correlativo !== null ? (string) $correlativo : null;
+                        continue;
                     }
 
-                    // 2) Marcar todas las particiones del lote como validadas.
-                    //    Si la columna es_bloqueado existe, las no bloqueadas
-                    //    pasan a bloqueadas para preservar pesos definitivos.
-                    $placeholders = implode(',', array_fill(0, count($idParticiones), '?'));
-                    $bloqueadoClause = ValidacionDistribucionData::has_column_es_bloqueado()
-                        ? ', es_bloqueado = 1'
-                        : '';
-                    $bloqueadoWhere = ValidacionDistribucionData::has_column_es_bloqueado()
-                        ? ' AND (es_bloqueado = 0 OR es_bloqueado IS NULL)'
-                        : '';
-                    DB::statement(
-                        "UPDATE particion_lote_mineral
-                         SET esta_validado = 1, id_empleado_valida = ?, fecha_hora_validacion = ?{$bloqueadoClause}
-                         WHERE id IN ({$placeholders}){$bloqueadoWhere}",
-                        array_merge([$idEmpleado, $now], $idParticiones)
-                    );
+                    $idParticiones = array_map('intval', array_keys($eval['particiones']));
+
+                    if (! empty($idParticiones)) {
+                        $partSinTicket = ValidacionDistribucionData::get_ids_particiones_sin_ticket($idParticiones);
+                        foreach ($partSinTicket as $idPart) {
+                            $newTicketId = self::crearTicketBalanza();
+                            ValidacionDistribucionData::update_particion_fields($idPart, [
+                                'id_ticket_balanza' => $newTicketId,
+                            ]);
+                            $ticketsAsignados[$idPart] = ValidacionDistribucionData::get_ticket_correlativo($newTicketId);
+                        }
+
+                        ValidacionDistribucionData::marcar_particiones_validadas($idParticiones, $idEmpleado, $now);
+                    }
+
+                    ValidacionDistribucionData::update_lote_fields($idLote, [
+                        'esta_validado' => 1,
+                        'id_empleado_valida' => $idEmpleado,
+                        'fecha_hora_validacion' => $now,
+                    ]);
+
+                    $validados[] = $idLote;
                 }
-
-                DB::table('lote_mineral')->where('id', $idLote)->update([
-                    'esta_validado' => 1,
-                    'id_empleado_valida' => $idEmpleado,
-                    'fecha_hora_validacion' => $now,
-                ]);
-
-                $validados[] = $idLote;
-            }
-
-            DB::commit();
+            });
         } catch (\Throwable $e) {
-            DB::rollBack();
-
-            return ApiResponse::error('Error al validar los lotes: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al validar los lotes: '.$e->getMessage(), 500);
         }
 
         return ApiResponse::success([
@@ -1149,8 +1363,7 @@ class ValidacionDistribucionService
     }
 
     /**
-     * Convierte una evaluacion en una lista legible de razones (particion + campos faltantes).
-     * Usado en validar_lotes para devolver motivos claros de por que un lote fue omitido.
+     * Convierte una evaluación en una lista legible de razones.
      *
      * @param  array<string, mixed>|null  $eval
      * @return array<int, string>

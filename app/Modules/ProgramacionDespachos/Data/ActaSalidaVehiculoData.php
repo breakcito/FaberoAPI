@@ -2,105 +2,114 @@
 
 namespace App\Modules\ProgramacionDespachos\Data;
 
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 class ActaSalidaVehiculoData
 {
     /**
-     * Construye el shape completo del acta de salida a partir de la distribución.
-     * Hace JOINs a despacho, empresa, planta_destino, vehiculo (y carreta),
-     * empresa_transporte, conductor, lote_mineral, recepcion_unidad y guia_segundo_tramo.
+     * Construye el shape completo del acta de salida a partir de recepcion_unidad.
+     * Hace JOINs a despacho, empresa, cliente, punto_guia, vehiculo (y carreta),
+     * empresa_transporte, conductor, lote_mineral y guia (momento='Salida').
      *
-     * @return array<string, mixed>|null  null si no existe la distribución
+     * @return array<string, mixed>|null  null si no existe la unidad de despacho
      */
-    public static function get_por_distribucion(int $idDistribucion): ?array
+    public static function get_por_distribucion(int $idRecepcionUnidad): ?array
     {
         $sql = <<<'SQL'
             SELECT
-                d.id                                          AS distribucion_id,
-                desp.correlativo                              AS correlativo,
-                desp.numero_correlativo                       AS numero_correlativo,
-                emp_fabero.razon_social                       AS empresa_razon_social,
-                emp_fabero.ruc                                AS empresa_ruc,
-                emp_fabero.domicilio_fiscal                   AS empresa_domicilio_fiscal,
-                s_dir.direccion                               AS empresa_sede_direccion,
-                s_dir.departamento_nombre                     AS empresa_sede_departamento,
-                s_dir.provincia_nombre                        AS empresa_sede_provincia,
-                s_dir.distrito_nombre                         AS empresa_sede_distrito,
-                COALESCE(pd_remitente.razon_social, emp_remitente.razon_social, pd.razon_social, emp_fabero.razon_social) AS remitente_razon_social,
-                COALESCE(pd_remitente.ruc, emp_remitente.ruc, pd.ruc, emp_fabero.ruc) AS remitente_ruc,
-                COALESCE(s_dir.direccion, emp_fabero.domicilio_fiscal) AS direccion_partida,
-                COALESCE(pd.direccion, '—')                   AS direccion_destino,
-                prov.razon_social                             AS proveedor_razon_social,
-                prov.ruc                                      AS proveedor_ruc,
-                prov.direccion                                AS proveedor_direccion,
-                pd.razon_social                               AS planta_destino_razon_social,
-                pd.ruc                                        AS planta_destino_ruc,
-                pd.direccion                                  AS planta_destino_direccion,
-                v.placa                                       AS vehiculo_placa,
-                mv.nombre                                     AS vehiculo_marca,
-                vc.placa                                      AS carreta_placa,
-                mc.nombre                                     AS carreta_marca,
-                et.razon_social                               AS transportista_razon_social,
-                et.ruc                                        AS transportista_ruc,
-                et.direccion                                  AS transportista_direccion,
-                CONCAT(c.nombre, ' ', c.apellido)             AS conductor_nombre_completo,
-                c.numero_licencia                             AS conductor_licencia,
-                gst.guia_remitente                            AS guia_remitente,
-                gst.guia_transportista                        AS guia_transportista,
-                ru.fecha_hora_ingreso                         AS fecha_hora_ingreso,
-                ru.fecha_hora_salida                          AS fecha_hora_salida,
-                lm.correlativo                                AS cod_lote,
+                ru.id                                          AS id_recepcion_unidad,
+                desp.correlativo                               AS correlativo,
+                desp.numero_correlativo                        AS numero_correlativo,
+                emp_fabero.razon_social                        AS empresa_razon_social,
+                emp_fabero.ruc                                 AS empresa_ruc,
+                emp_fabero.domicilio_fiscal                    AS empresa_domicilio_fiscal,
+                s_dir.direccion                                AS empresa_sede_direccion,
+                s_dir.departamento_nombre                      AS empresa_sede_departamento,
+                s_dir.provincia_nombre                         AS empresa_sede_provincia,
+                s_dir.distrito_nombre                          AS empresa_sede_distrito,
+                COALESCE(cli_emisor.razon_social, emp_emisora.razon_social, emp_fabero.razon_social) AS remitente_razon_social,
+                COALESCE(cli_emisor.ruc, emp_emisora.ruc, emp_fabero.ruc)                              AS remitente_ruc,
+                COALESCE(s_dir.direccion, emp_fabero.domicilio_fiscal)                                 AS direccion_partida,
+                COALESCE(pg_guia.direccion, pg_desp.direccion, cli.direccion, '—')                     AS direccion_destino,
+                prov.razon_social                              AS proveedor_razon_social,
+                prov.ruc                                       AS proveedor_ruc,
+                prov.direccion                                 AS proveedor_direccion,
+                cli.razon_social                               AS cliente_razon_social,
+                cli.ruc                                        AS cliente_ruc,
+                cli.direccion                                  AS cliente_direccion,
+                v.placa                                        AS vehiculo_placa,
+                mv.nombre                                      AS vehiculo_marca,
+                vc.placa                                       AS carreta_placa,
+                mc.nombre                                      AS carreta_marca,
+                et.razon_social                                AS transportista_razon_social,
+                et.ruc                                         AS transportista_ruc,
+                et.direccion                                   AS transportista_direccion,
+                CONCAT(c.nombre, ' ', c.apellido)              AS conductor_nombre_completo,
+                c.numero_licencia                              AS conductor_licencia,
+                g.guia_remitente                               AS guia_remitente,
+                g.guia_transportista                           AS guia_transportista,
+                ru.fecha_hora_ingreso                          AS fecha_hora_ingreso,
+                ru.fecha_hora_salida                           AS fecha_hora_salida,
+                COALESCE(lm.correlativo, b.correlativo)        AS cod_lote,
                 COALESCE(lm.tipo_producto, 'MINERAL AURIFERO EN BRUTO SIN PROCESAR') AS producto,
-                dd_sum.total_peso_neto_kg                     AS total_peso_neto_kg
-            FROM distribucion d
-            INNER JOIN despacho desp                  ON desp.id = d.id_despacho
-            LEFT  JOIN empresa emp_fabero             ON emp_fabero.id = desp.id_empresa
-            LEFT  JOIN planta_destino pd              ON pd.id = desp.id_planta_destino
-            INNER JOIN vehiculo v                    ON v.id = d.id_vehiculo
-            LEFT  JOIN marca mv                       ON mv.id = v.id_marca
-            LEFT  JOIN vehiculo vc                   ON vc.id = d.id_vehiculo_carreta
-            LEFT  JOIN marca mc                       ON mc.id = vc.id_marca
-            INNER JOIN empresa_transporte et          ON et.id = d.id_empresa_transporte
-            LEFT JOIN distribucion_detalle dd        ON dd.id_distribucion = d.id
-            LEFT JOIN despacho_detalle desdd        ON desdd.id = dd.id_despacho_detalle
-            LEFT JOIN lote_mineral lm               ON lm.id = desdd.id_lote_mineral
-            LEFT JOIN proveedor prov                ON prov.id = lm.id_proveedor_minero
-            LEFT JOIN guia_segundo_tramo gst        ON gst.id_ditribucion = d.id AND gst.estado = 'Activo'
-            LEFT JOIN empresa emp_remitente           ON emp_remitente.id = gst.id_empresa
-            LEFT JOIN planta_destino pd_remitente     ON pd_remitente.id = gst.id_planta_destino
-            LEFT JOIN recepcion_unidad ru           ON ru.id_distribucion = d.id
-            LEFT JOIN conductor c                    ON c.id = ru.id_conductor
-            LEFT JOIN (
-                SELECT
-                    id_distribucion,
-                    SUM(peso_neto)                AS total_peso_neto_kg
-                FROM distribucion_detalle
-                WHERE peso_neto IS NOT NULL
-                GROUP BY id_distribucion
-            ) dd_sum ON dd_sum.id_distribucion = d.id
+                dd_sum.total_peso_neto_kg                      AS total_peso_neto_kg
+            FROM recepcion_unidad ru
+            INNER JOIN despacho desp                 ON desp.id = ru.id_despacho
+            LEFT  JOIN empresa emp_fabero            ON emp_fabero.id = desp.id_empresa
+            LEFT  JOIN cliente cli                   ON cli.id = desp.id_cliente
+            LEFT  JOIN punto_guia pg_desp            ON pg_desp.id = desp.id_punto_destino
+            INNER JOIN vehiculo v                    ON v.id = ru.id_vehiculo
+            LEFT  JOIN marca mv                      ON mv.id = v.id_marca
+            LEFT  JOIN vehiculo vc                   ON vc.id = ru.id_vehiculo_carreta
+            LEFT  JOIN marca mc                      ON mc.id = vc.id_marca
+            INNER JOIN empresa_transporte et         ON et.id = ru.id_empresa_transporte
+            LEFT  JOIN conductor c                   ON c.id = ru.id_conductor
+            LEFT  JOIN distribucion_detalle dd       ON dd.id_recepcion_unidad = ru.id
+            LEFT  JOIN despacho_detalle desdd        ON desdd.id = dd.id_despacho_detalle
+            LEFT  JOIN lote_mineral lm               ON lm.id = desdd.id_lote_mineral
+            LEFT  JOIN blending b                    ON b.id = desdd.id_blending
+            LEFT  JOIN proveedor prov                ON prov.id = lm.id_proveedor_minero
+            LEFT  JOIN (
+                SELECT g1.*
+                FROM guia g1
+                INNER JOIN (
+                    SELECT id_recepcion_unidad, MAX(id) AS max_id
+                    FROM guia
+                    WHERE momento = 'Salida'
+                      AND estado NOT IN ('Eliminado', 'Anulado')
+                    GROUP BY id_recepcion_unidad
+                ) gx ON gx.max_id = g1.id
+            ) g                                      ON g.id_recepcion_unidad = ru.id
+            LEFT  JOIN empresa emp_emisora           ON emp_emisora.id = g.id_empresa_emisora
+            LEFT  JOIN cliente cli_emisor            ON cli_emisor.id = g.id_cliente_emisor
+            LEFT  JOIN punto_guia pg_guia            ON pg_guia.id = g.id_punto_destino
             LEFT  JOIN (
                 SELECT
-                    s.id                          AS id_sucursal,
-                    d2.nombre                     AS departamento_nombre,
-                    p2.nombre                     AS provincia_nombre,
-                    di.nombre                     AS distrito_nombre,
-                    CONCAT_WS(' - ',
-                        s.direccion,
-                        d2.nombre,
-                        p2.nombre,
-                        di.nombre
-                    )                            AS direccion
+                    id_recepcion_unidad,
+                    SUM(peso_neto) AS total_peso_neto_kg
+                FROM distribucion_detalle
+                WHERE peso_neto IS NOT NULL
+                GROUP BY id_recepcion_unidad
+            ) dd_sum                                 ON dd_sum.id_recepcion_unidad = ru.id
+            LEFT  JOIN (
+                SELECT
+                    s.id     AS id_sucursal,
+                    d2.nombre AS departamento_nombre,
+                    p2.nombre AS provincia_nombre,
+                    di.nombre AS distrito_nombre,
+                    CONCAT_WS(' - ', s.direccion, d2.nombre, p2.nombre, di.nombre) AS direccion
                 FROM sucursal s
                 LEFT JOIN departamento d2 ON d2.id = s.id_departamento
-                LEFT JOIN provincia p2  ON p2.id  = s.id_provincia
-                LEFT JOIN distrito di   ON di.id  = s.id_distrito
-            ) s_dir ON s_dir.id_sucursal = d.id_sucursal
-            WHERE d.id = :id
+                LEFT JOIN provincia p2    ON p2.id = s.id_provincia
+                LEFT JOIN distrito di     ON di.id = s.id_distrito
+            ) s_dir                                  ON s_dir.id_sucursal = ru.id_sucursal
+            WHERE ru.id = :id
+              AND ru.id_despacho IS NOT NULL
             LIMIT 1
         SQL;
 
-        $row = DB::selectOne($sql, ['id' => $idDistribucion]);
+        $row = DB::selectOne($sql, ['id' => $idRecepcionUnidad]);
         if (! $row) {
             return null;
         }
@@ -110,7 +119,6 @@ class ActaSalidaVehiculoData
 
     /**
      * Convierte el row crudo a la forma lista para el PDF.
-     * `null` → `'—'` en strings, `null` → `0` en numéricos que se imprimen como TM.
      */
     private static function hydrate(object $row): array
     {
@@ -126,20 +134,16 @@ class ActaSalidaVehiculoData
             : implode(' - ', $sedePartes);
 
         $partida = ! empty($row->direccion_partida) ? $row->direccion_partida : $empresaSedeProductiva;
-        $destino = ! empty($row->direccion_destino) ? $row->direccion_destino : ($row->planta_destino_direccion ?? '—');
+        $destino = ! empty($row->direccion_destino) ? $row->direccion_destino : ($row->cliente_direccion ?? '—');
 
-        // Formato fechas y horas
-        $fechaHoraIngreso = ! empty($row->fecha_hora_ingreso) ? \Carbon\Carbon::parse($row->fecha_hora_ingreso) : null;
-        $fechaHoraSalida = ! empty($row->fecha_hora_salida) ? \Carbon\Carbon::parse($row->fecha_hora_salida) : null;
+        $fechaHoraIngreso = ! empty($row->fecha_hora_ingreso) ? Carbon::parse($row->fecha_hora_ingreso) : null;
+        $fechaHoraSalida = ! empty($row->fecha_hora_salida) ? Carbon::parse($row->fecha_hora_salida) : null;
 
         $fechaIngreso = $fechaHoraIngreso ? $fechaHoraIngreso->format('d/m/Y') : '—';
         $horaIngreso = $fechaHoraIngreso ? $fechaHoraIngreso->format('h:i:s a') : '—';
         $fechaSalida = $fechaHoraSalida ? $fechaHoraSalida->format('d/m/Y') : '—';
         $horaSalida = $fechaHoraSalida ? $fechaHoraSalida->format('h:i:s a') : '—';
 
-        // Peso en TM (toneladas métricas). Fuente única: SUM de los detalles de la
-        // distribución (`distribucion_detalle.peso_neto`). Sirve para AMBOS campos
-        // del PDF: "Peso de Guía de Remisión" y "Peso Vehicular Total".
         $pesoKg = (float) ($row->total_peso_neto_kg ?? 0);
         $pesoVehicularTotalTm = $pesoKg > 0 ? round($pesoKg / 1000, 3) : 0;
         $pesoGuiaTm = $pesoVehicularTotalTm;
@@ -173,8 +177,8 @@ class ActaSalidaVehiculoData
             ],
 
             'destino' => [
-                'razon_social' => self::strOrDash($row->planta_destino_razon_social ?? null),
-                'ruc' => self::strOrDash($row->planta_destino_ruc ?? null),
+                'razon_social' => self::strOrDash($row->cliente_razon_social ?? null),
+                'ruc' => self::strOrDash($row->cliente_ruc ?? null),
                 'direccion' => self::strOrDash($destino),
             ],
 
@@ -224,19 +228,7 @@ class ActaSalidaVehiculoData
             return '—';
         }
         $trimmed = trim($v);
-        return $trimmed === '' ? '—' : $trimmed;
-    }
 
-    private static function formatDateTime(mixed $v): string
-    {
-        if ($v === null) {
-            return '—';
-        }
-        $s = is_string($v) ? trim($v) : '';
-        if ($s === '') {
-            return '—';
-        }
-        // Normalizar separador espacio → T para Date de JS, pero como string lo dejamos legible.
-        return $s;
+        return $trimmed === '' ? '—' : $trimmed;
     }
 }

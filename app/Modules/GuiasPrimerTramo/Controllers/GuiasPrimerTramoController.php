@@ -4,12 +4,10 @@ namespace App\Modules\GuiasPrimerTramo\Controllers;
 
 use App\Modules\GuiasPrimerTramo\Services\GuiasPrimerTramoService;
 use App\Shared\Enums\_Generic\CondicionIngreso;
-use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class GuiasPrimerTramoController extends Controller
@@ -21,7 +19,9 @@ class GuiasPrimerTramoController extends Controller
     {
         $filters = [
             'id_sucursal' => $request->query('id_sucursal'),
-            'id_proveedor' => $request->query('id_proveedor'),
+            'id_proveedor' => $request->query('id_proveedor') ?? $request->query('id_proveedor_emisor'),
+            'momento' => $request->query('momento'),
+            'emisor' => $request->query('emisor'),
             'fecha_inicio' => $request->query('fecha_inicio'),
             'fecha_fin' => $request->query('fecha_fin'),
             'guia_remitente' => $request->query('guia_remitente'),
@@ -45,7 +45,7 @@ class GuiasPrimerTramoController extends Controller
 
     /**
      * Listar las unidades (recepciones de unidad) que todavía tienen items de
-     * mineral pendientes de asociar a una guía de primer tramo.
+     * mineral pendientes de asociar a una guía.
      */
     public function get_unidades_disponibles(Request $request): JsonResponse
     {
@@ -56,8 +56,7 @@ class GuiasPrimerTramoController extends Controller
     }
 
     /**
-     * Listar los proveedores de la carga de una unidad. Alimenta el filtro del
-     * selector de proveedor del modal de registro de guía.
+     * Listar los proveedores de la carga de una unidad.
      */
     public function get_proveedores_unidad(Request $request, int $idUnidad): JsonResponse
     {
@@ -69,18 +68,19 @@ class GuiasPrimerTramoController extends Controller
      */
     public function get_guia_by_id(Request $request, int $id): JsonResponse
     {
-        return response()->json(GuiasPrimerTramoService::get_guia_by_id($id));
+        $resultado = GuiasPrimerTramoService::get_guia_by_id($id);
+
+        return response()->json($resultado, $this->http_status_from_service_result($resultado));
     }
 
     /**
      * Validar si existe una guía activa con la misma combinación
      * (guia_remitente, guia_transportista / sin_guia_transportista).
-     * Pensado para chequeo previo al submit desde el frontend.
      */
     public function validar_duplicado(Request $request): JsonResponse
     {
         $request->validate([
-            'id_sucursal' => 'required|integer',
+            'id_sucursal' => 'nullable|integer',
             'guia_remitente' => 'required|string|max:20',
             'guia_transportista' => 'nullable|string|max:20',
             'sin_guia_transportista' => 'nullable|boolean',
@@ -88,7 +88,7 @@ class GuiasPrimerTramoController extends Controller
         ]);
 
         $params = [
-            'id_sucursal' => (int) $request->input('id_sucursal'),
+            'id_sucursal' => $request->input('id_sucursal') !== null ? (int) $request->input('id_sucursal') : null,
             'guia_remitente' => (string) $request->input('guia_remitente'),
             'guia_transportista' => $request->input('guia_transportista'),
             'sin_guia_transportista' => $request->boolean('sin_guia_transportista'),
@@ -99,9 +99,26 @@ class GuiasPrimerTramoController extends Controller
     }
 
     /**
-     * Determina el status HTTP de la respuesta de un service segun codigos
-     * semanticos puestos en `errors`. Mantiene el contrato de ApiResponse
-     * intacto y evita pasar el codigo HTTP como parametro de error.
+     * Enviar guía firmada y sus documentos adjuntos por correo.
+     */
+    public function enviar_correo(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'correo' => 'required|email',
+            'mensaje' => 'nullable|string|max:1000',
+        ]);
+
+        $resultado = GuiasPrimerTramoService::enviar_correo(
+            $id,
+            (string) $validated['correo'],
+            $validated['mensaje'] ?? null,
+        );
+
+        return response()->json($resultado, $this->http_status_from_service_result($resultado));
+    }
+
+    /**
+     * Determina el status HTTP de la respuesta de un service según códigos semánticos en `errors`.
      *
      * @param  array{success: bool, message?: string, errors?: mixed}  $result
      */
@@ -112,135 +129,69 @@ class GuiasPrimerTramoController extends Controller
         }
 
         $errors = $result['errors'] ?? null;
-        if (is_array($errors) && isset($errors['codigo']) && in_array($errors['codigo'], ['GUIA_DUPLICADA', 'PROVEEDOR_ITEM_INCONSISTENTE'], true)) {
-            return 422;
+        if (is_int($errors) && in_array($errors, [400, 404, 422, 500], true)) {
+            return $errors;
+        }
+
+        if (is_array($errors) && isset($errors['codigo'])) {
+            return match ($errors['codigo']) {
+                'NO_ENCONTRADA' => 404,
+                'GUIA_DUPLICADA', 'PROVEEDOR_ITEM_INCONSISTENTE' => 422,
+                default => 200,
+            };
         }
 
         return 200;
     }
 
     /**
-     * Valida que cada item (lote o particion) pertenezca al proveedor declarado
-     * en la cabecera de la guia. Para PARTICION, hereda el `id_proveedor_minero`
-     * del lote padre (la particion no tiene campo propio).
-     *
-     * Devuelve `null` si todos los items son consistentes, o un payload listo
-     * para `ApiResponse::error()` con codigo `PROVEEDOR_ITEM_INCONSISTENTE`
-     * cuando alguno difiere.
-     *
-     * @param  array<int, array{id_lote_mineral?: mixed, id_particion_lote_mineral?: mixed}>  $items
-     * @return array{codigo: string, mensaje: string, idx: int}|null
+     * Decodifica campos JSON que pueden llegar como string en multipart/form-data.
      */
-    private function validar_proveedor_items(array $items, int $idProveedorDeclarado): ?array
+    private function decode_json_fields(Request $request): void
     {
-        foreach ($items as $idx => $item) {
-            $idLote = $item['id_lote_mineral'] ?? null;
-            $idPart = $item['id_particion_lote_mineral'] ?? null;
-
-            $hasLote = $idLote !== null && $idLote !== '' && is_numeric($idLote);
-            $hasPart = $idPart !== null && $idPart !== '' && is_numeric($idPart);
-
-            if ($hasLote) {
-                $row = DB::table('lote_mineral')
-                    ->select('id_proveedor_minero', 'correlativo')
-                    ->where('id', (int) $idLote)
-                    ->first();
-                if (! $row) {
-                    continue;
-                }
-                $proveedorItem = $row->id_proveedor_minero !== null ? (int) $row->id_proveedor_minero : null;
-                $correlativo = $row->correlativo ?: "Lote #{$idLote}";
-
-                if ($proveedorItem !== $idProveedorDeclarado) {
-                    $proveedorLabel = $proveedorItem !== null
-                        ? $this->resolver_nombre_proveedor($proveedorItem)
-                        : 'sin proveedor asignado';
-
-                    return [
-                        'codigo' => 'PROVEEDOR_ITEM_INCONSISTENTE',
-                        'mensaje' => "Item {$idx} ({$correlativo}) pertenece al proveedor '{$proveedorLabel}', no se puede asociar a una guía del proveedor seleccionado.",
-                        'idx' => $idx,
-                    ];
-                }
-            }
-
-            if ($hasPart) {
-                $row = DB::table('particion_lote_mineral as plm')
-                    ->join('lote_mineral as lm', 'lm.id', '=', 'plm.id_lote_mineral')
-                    ->select('lm.id_proveedor_minero', 'plm.correlativo')
-                    ->where('plm.id', (int) $idPart)
-                    ->first();
-                if (! $row) {
-                    continue;
-                }
-                $proveedorItem = $row->id_proveedor_minero !== null ? (int) $row->id_proveedor_minero : null;
-                $correlativo = $row->correlativo ?: "Partición #{$idPart}";
-
-                if ($proveedorItem !== $idProveedorDeclarado) {
-                    $proveedorLabel = $proveedorItem !== null
-                        ? $this->resolver_nombre_proveedor($proveedorItem)
-                        : 'sin proveedor asignado';
-
-                    return [
-                        'codigo' => 'PROVEEDOR_ITEM_INCONSISTENTE',
-                        'mensaje' => "Item {$idx} ({$correlativo}) pertenece al proveedor '{$proveedorLabel}', no se puede asociar a una guía del proveedor seleccionado.",
-                        'idx' => $idx,
-                    ];
+        foreach (['lotes', 'pesos_oficiales_lotes'] as $field) {
+            if (is_string($request->input($field))) {
+                $decoded = json_decode($request->input($field), true);
+                if (is_array($decoded)) {
+                    $request->merge([$field => $decoded]);
                 }
             }
         }
-
-        return null;
     }
 
     /**
-     * Resuelve la razon social de un proveedor por id. Devuelve `ID #N` si no
-     * se encuentra en BD.
+     * Reglas de validación comunes para crear/actualizar `guia`.
+     *
+     * @return array<string, mixed>
      */
-    private function resolver_nombre_proveedor(int $idProveedor): string
+    private function guia_validation_rules(bool $isUpdate = false): array
     {
-        $row = DB::table('proveedor')->select('razon_social')->where('id', $idProveedor)->first();
-
-        return $row && $row->razon_social ? $row->razon_social : "ID #{$idProveedor}";
-    }
-
-    /**
-     * Crea una guía de primer tramo con sus items (lotes o particiones) y documentos.
-     */
-    public function crear_guia(Request $request): JsonResponse
-    {
-        if (is_string($request->input('lotes'))) {
-            $decoded = json_decode($request->input('lotes'), true);
-            if (is_array($decoded)) {
-                $request->merge(['lotes' => $decoded]);
-            }
-        }
-
-        if (is_string($request->input('pesos_oficiales_lotes'))) {
-            $decoded = json_decode($request->input('pesos_oficiales_lotes'), true);
-            if (is_array($decoded)) {
-                $request->merge(['pesos_oficiales_lotes' => $decoded]);
-            }
-        }
-
-        $request->validate([
-            'id_sucursal' => 'required|integer|exists:sucursal,id',
-            'id_proveedor' => 'required|integer|exists:proveedor,id',
-            'id_concesion' => 'required|integer|exists:concesion,id',
-            'id_conductor' => 'required|integer|exists:conductor,id',
-            'id_vehiculo' => 'required|integer|exists:vehiculo,id',
+        $rules = [
+            'id_recepcion_unidad' => 'nullable|integer|exists:recepcion_unidad,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
+            'momento' => ['nullable', 'string', Rule::in(['Entrada', 'Salida'])],
+            'emisor' => ['nullable', 'string', Rule::in(['Empresa', 'Proveedor', 'Cliente'])],
+            'id_empresa_emisora' => 'nullable|integer|exists:empresa,id',
+            'id_cliente_emisor' => 'nullable|integer|exists:cliente,id',
+            'id_proveedor_emisor' => 'nullable|integer|exists:proveedor,id',
+            'id_proveedor' => 'nullable|integer|exists:proveedor,id',
+            'id_concesion' => 'nullable|integer|exists:concesion,id',
+            // Campos legacy aceptados sin persistirse en `guia` (vienen de `recepcion_unidad`).
+            'id_sucursal' => 'nullable|integer|exists:sucursal,id',
+            'id_conductor' => 'nullable|integer|exists:conductor,id',
+            'id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
             'id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
             'id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
             'id_empresa_transporte_carreta' => 'nullable|integer|exists:empresa_transporte,id',
-            'motivo_traslado' => 'required|string|max:100',
             'condicion_ingreso' => ['nullable', 'string', Rule::enum(CondicionIngreso::class)],
+            'motivo_traslado' => 'required|string|max:100',
             'fecha_inicio_traslado' => 'nullable|date',
             'fecha_emision' => 'nullable|date',
             'fecha_en_planta' => 'nullable|date',
             'guia_remitente' => 'nullable|string|max:20',
             'guia_transportista' => 'nullable|string|max:20',
             'sin_guia_transportista' => 'nullable|boolean',
-            'id_recepcion_unidad' => 'nullable|integer|exists:recepcion_unidad,id',
             'con_no_conformidad' => 'nullable|boolean',
             'peso_guia_remision' => 'nullable|numeric|min:0',
             'peso_vehicular_total' => 'nullable|numeric|min:0',
@@ -248,7 +199,74 @@ class GuiasPrimerTramoController extends Controller
             'documento_guia_transportista' => 'nullable|file',
             'documento_nota_no_conformidad' => 'nullable|file',
             'pesos_oficiales_lotes' => 'nullable|array',
-        ]);
+        ];
+
+        if ($isUpdate) {
+            $rules['motivo'] = 'nullable|string';
+        }
+
+        return $rules;
+    }
+
+    /**
+     * Extrae el payload normalizado de cabecera y archivos desde el Request.
+     *
+     * @return array{data: array<string, mixed>, archivos: array<string, mixed>}
+     */
+    private function extract_guia_input(Request $request, bool $isUpdate = false): array
+    {
+        $idProveedorEmisor = $request->input('id_proveedor_emisor') ?? $request->input('id_proveedor');
+
+        $data = [
+            'id_recepcion_unidad' => $request->input('id_recepcion_unidad'),
+            'id_punto_origen' => $request->input('id_punto_origen'),
+            'id_punto_destino' => $request->input('id_punto_destino'),
+            'momento' => $request->input('momento') ?: 'Entrada',
+            'emisor' => $request->input('emisor') ?: 'Proveedor',
+            'id_empresa_emisora' => $request->input('id_empresa_emisora'),
+            'id_cliente_emisor' => $request->input('id_cliente_emisor'),
+            'id_proveedor_emisor' => $idProveedorEmisor,
+            'id_proveedor' => $idProveedorEmisor,
+            'id_concesion' => $request->input('id_concesion'),
+            'motivo_traslado' => $request->input('motivo_traslado'),
+            'fecha_inicio_traslado' => $request->input('fecha_inicio_traslado'),
+            'fecha_emision' => $request->input('fecha_emision'),
+            'fecha_en_planta' => $request->input('fecha_en_planta'),
+            'guia_remitente' => $request->input('guia_remitente'),
+            'guia_transportista' => $request->input('guia_transportista'),
+            'sin_guia_transportista' => $request->boolean('sin_guia_transportista'),
+            'con_no_conformidad' => $request->boolean('con_no_conformidad'),
+            'peso_guia_remision' => $request->input('peso_guia_remision'),
+            'peso_vehicular_total' => $request->input('peso_vehicular_total'),
+            'pesos_oficiales_lotes' => $request->input('pesos_oficiales_lotes'),
+        ];
+
+        if ($isUpdate) {
+            $data['motivo'] = $request->input('motivo');
+        }
+
+        $archivos = [
+            'guia_remitente' => $request->hasFile('documento_guia_remitente') ? $request->file('documento_guia_remitente') : null,
+            'guia_transportista' => $request->hasFile('documento_guia_transportista') ? $request->file('documento_guia_transportista') : null,
+            'nota_no_conformidad' => $request->hasFile('documento_nota_no_conformidad') ? $request->file('documento_nota_no_conformidad') : null,
+        ];
+
+        return ['data' => $data, 'archivos' => $archivos];
+    }
+
+    /**
+     * Crea una guía con sus items (lotes o particiones) y documentos.
+     */
+    public function crear_guia(Request $request): JsonResponse
+    {
+        $this->decode_json_fields($request);
+        $request->validate($this->guia_validation_rules(false));
+
+        $emisor = $request->input('emisor') ?: 'Proveedor';
+        $idProveedorEmisor = $request->input('id_proveedor_emisor') ?? $request->input('id_proveedor');
+        if ($emisor === 'Proveedor' && empty($idProveedorEmisor)) {
+            return response()->json(ApiResponse::error('Debe indicar el proveedor emisor.'), 422);
+        }
 
         $lotesRaw = $request->input('lotes');
         $lotes = is_string($lotesRaw) ? json_decode($lotesRaw, true) : $lotesRaw;
@@ -257,139 +275,40 @@ class GuiasPrimerTramoController extends Controller
             return response()->json(ApiResponse::error('Debe agregar al menos un item a la guía.'), 422);
         }
 
-        foreach ($lotes as $idx => $lote) {
-            if (! is_array($lote)) {
-                return response()->json(ApiResponse::error("Item en posición {$idx} con formato inválido."), 422);
-            }
+        $errorItem = GuiasPrimerTramoService::validar_existencia_items($lotes, null);
+        if ($errorItem !== null) {
+            return response()->json(ApiResponse::error($errorItem), 422);
+        }
 
-            $idLote = $lote['id_lote_mineral'] ?? null;
-            $idPart = $lote['id_particion_lote_mineral'] ?? null;
-
-            $hasLote = $idLote !== null && $idLote !== '' && is_numeric($idLote);
-            $hasPart = $idPart !== null && $idPart !== '' && is_numeric($idPart);
-
-            if ($hasLote && $hasPart) {
-                return response()->json(ApiResponse::error("Item {$idx}: solo uno de id_lote_mineral o id_particion_lote_mineral, no ambos."), 422);
-            }
-
-            if (! $hasLote && ! $hasPart) {
-                return response()->json(ApiResponse::error("Item {$idx}: debe indicar id_lote_mineral o id_particion_lote_mineral."), 422);
-            }
-
-            if ($hasLote) {
-                $exists = DB::table('lote_mineral')
-                    ->where('id', (int) $idLote)
-                    ->where('estado', EstadoBase::Activo->value)
-                    ->exists();
-                if (! $exists) {
-                    return response()->json(ApiResponse::error("Item {$idx}: id_lote_mineral no existe o fue eliminado."), 422);
-                }
-            }
-
-            if ($hasPart) {
-                $exists = DB::table('particion_lote_mineral')
-                    ->where('id', (int) $idPart)
-                    ->where('estado', EstadoBase::Activo->value)
-                    ->exists();
-                if (! $exists) {
-                    return response()->json(ApiResponse::error("Item {$idx}: id_particion_lote_mineral no existe o fue eliminada."), 422);
-                }
+        if ($emisor === 'Proveedor' && ! empty($idProveedorEmisor)) {
+            $inconsistencia = GuiasPrimerTramoService::validar_proveedor_items($lotes, (int) $idProveedorEmisor);
+            if ($inconsistencia !== null) {
+                return response()->json(
+                    ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
+                    422,
+                );
             }
         }
 
-        // Validar que todos los items pertenezcan al proveedor declarado en la
-        // cabecera. Para PARTICION se valida via JOIN con `lote_mineral` porque
-        // la particion hereda el proveedor del padre.
-        $idProveedorDeclarado = (int) $request->input('id_proveedor');
-        $inconsistencia = $this->validar_proveedor_items($lotes, $idProveedorDeclarado);
-        if ($inconsistencia !== null) {
-            return response()->json(
-                ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
-                422,
-            );
-        }
-
-        $data = [
-            'id_sucursal' => $request->input('id_sucursal'),
-            'id_proveedor' => $request->input('id_proveedor'),
-            'id_concesion' => $request->input('id_concesion'),
-            'id_conductor' => $request->input('id_conductor'),
-            'id_vehiculo' => $request->input('id_vehiculo'),
-            'id_empresa_transporte' => $request->input('id_empresa_transporte'),
-            'id_vehiculo_carreta' => $request->input('id_vehiculo_carreta'),
-            'id_empresa_transporte_carreta' => $request->input('id_empresa_transporte_carreta'),
-            'motivo_traslado' => $request->input('motivo_traslado'),
-            'condicion_ingreso' => $request->input('condicion_ingreso'),
-            'fecha_inicio_traslado' => $request->input('fecha_inicio_traslado'),
-            'fecha_emision' => $request->input('fecha_emision'),
-            'fecha_en_planta' => $request->input('fecha_en_planta'),
-            'guia_remitente' => $request->input('guia_remitente'),
-            'guia_transportista' => $request->input('guia_transportista'),
-            'sin_guia_transportista' => $request->boolean('sin_guia_transportista'),
-            'id_recepcion_unidad' => $request->input('id_recepcion_unidad'),
-            'con_no_conformidad' => $request->boolean('con_no_conformidad'),
-            'peso_guia_remision' => $request->input('peso_guia_remision'),
-            'peso_vehicular_total' => $request->input('peso_vehicular_total'),
-            'pesos_oficiales_lotes' => $request->input('pesos_oficiales_lotes'),
-        ];
-
-        $archivos = [
-            'guia_remitente' => $request->hasFile('documento_guia_remitente') ? $request->file('documento_guia_remitente') : null,
-            'guia_transportista' => $request->hasFile('documento_guia_transportista') ? $request->file('documento_guia_transportista') : null,
-            'nota_no_conformidad' => $request->hasFile('documento_nota_no_conformidad') ? $request->file('documento_nota_no_conformidad') : null,
-        ];
-
+        ['data' => $data, 'archivos' => $archivos] = $this->extract_guia_input($request, false);
         $resultado = GuiasPrimerTramoService::crear_guia($data, $lotes, $archivos, $request);
 
         return response()->json($resultado, $this->http_status_from_service_result($resultado));
     }
 
     /**
-     * Actualiza una guía de primer tramo con sus items y documentos.
+     * Actualiza una guía con sus items y documentos.
      */
     public function actualizar_guia(Request $request, int $id): JsonResponse
     {
-        if (is_string($request->input('lotes'))) {
-            $decoded = json_decode($request->input('lotes'), true);
-            if (is_array($decoded)) {
-                $request->merge(['lotes' => $decoded]);
-            }
-        }
+        $this->decode_json_fields($request);
+        $request->validate($this->guia_validation_rules(true));
 
-        if (is_string($request->input('pesos_oficiales_lotes'))) {
-            $decoded = json_decode($request->input('pesos_oficiales_lotes'), true);
-            if (is_array($decoded)) {
-                $request->merge(['pesos_oficiales_lotes' => $decoded]);
-            }
+        $emisor = $request->input('emisor') ?: 'Proveedor';
+        $idProveedorEmisor = $request->input('id_proveedor_emisor') ?? $request->input('id_proveedor');
+        if ($emisor === 'Proveedor' && empty($idProveedorEmisor)) {
+            return response()->json(ApiResponse::error('Debe indicar el proveedor emisor.'), 422);
         }
-
-        $request->validate([
-            'id_sucursal' => 'required|integer|exists:sucursal,id',
-            'id_proveedor' => 'required|integer|exists:proveedor,id',
-            'id_concesion' => 'required|integer|exists:concesion,id',
-            'id_conductor' => 'required|integer|exists:conductor,id',
-            'id_vehiculo' => 'required|integer|exists:vehiculo,id',
-            'id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
-            'id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
-            'id_empresa_transporte_carreta' => 'nullable|integer|exists:empresa_transporte,id',
-            'motivo_traslado' => 'required|string|max:100',
-            'condicion_ingreso' => ['nullable', 'string', Rule::enum(CondicionIngreso::class)],
-            'fecha_inicio_traslado' => 'nullable|date',
-            'fecha_emision' => 'nullable|date',
-            'fecha_en_planta' => 'nullable|date',
-            'guia_remitente' => 'nullable|string|max:20',
-            'guia_transportista' => 'nullable|string|max:20',
-            'sin_guia_transportista' => 'nullable|boolean',
-            'id_recepcion_unidad' => 'nullable|integer|exists:recepcion_unidad,id',
-            'con_no_conformidad' => 'nullable|boolean',
-            'peso_guia_remision' => 'nullable|numeric|min:0',
-            'peso_vehicular_total' => 'nullable|numeric|min:0',
-            'documento_guia_remitente' => 'nullable|file',
-            'documento_guia_transportista' => 'nullable|file',
-            'documento_nota_no_conformidad' => 'nullable|file',
-            'motivo' => 'nullable|string',
-            'pesos_oficiales_lotes' => 'nullable|array',
-        ]);
 
         $lotesRaw = $request->input('lotes');
         $lotes = is_string($lotesRaw) ? json_decode($lotesRaw, true) : $lotesRaw;
@@ -398,116 +317,34 @@ class GuiasPrimerTramoController extends Controller
             return response()->json(ApiResponse::error('Debe agregar al menos un item a la guía.'), 422);
         }
 
-        foreach ($lotes as $idx => $lote) {
-            if (! is_array($lote)) {
-                return response()->json(ApiResponse::error("Item en posición {$idx} con formato inválido."), 422);
-            }
+        $errorItem = GuiasPrimerTramoService::validar_existencia_items($lotes, $id);
+        if ($errorItem !== null) {
+            return response()->json(ApiResponse::error($errorItem), 422);
+        }
 
-            $idLote = $lote['id_lote_mineral'] ?? null;
-            $idPart = $lote['id_particion_lote_mineral'] ?? null;
-
-            $hasLote = $idLote !== null && $idLote !== '' && is_numeric($idLote);
-            $hasPart = $idPart !== null && $idPart !== '' && is_numeric($idPart);
-
-            if ($hasLote && $hasPart) {
-                return response()->json(ApiResponse::error("Item {$idx}: solo uno de id_lote_mineral o id_particion_lote_mineral, no ambos."), 422);
-            }
-
-            if (! $hasLote && ! $hasPart) {
-                return response()->json(ApiResponse::error("Item {$idx}: debe indicar id_lote_mineral o id_particion_lote_mineral."), 422);
-            }
-
-            if ($hasLote) {
-                // Permitir si el lote ya esta asociado a esta guia (item historico)
-                // aunque haya sido eliminado logicamente. Solo validar FK estricto para
-                // lotes que se estan agregando nuevos.
-                $yaAsociado = DB::table('lote_guia')
-                    ->where('id_guia_primer_tramo', $id)
-                    ->where('id_lote_mineral', (int) $idLote)
-                    ->whereNull('id_particion_lote_mineral')
-                    ->exists();
-                if (! $yaAsociado) {
-                    $exists = DB::table('lote_mineral')
-                        ->where('id', (int) $idLote)
-                        ->where('estado', EstadoBase::Activo->value)
-                        ->exists();
-                    if (! $exists) {
-                        return response()->json(ApiResponse::error("Item {$idx}: id_lote_mineral no existe o fue eliminado."), 422);
-                    }
-                }
-            }
-
-            if ($hasPart) {
-                $yaAsociado = DB::table('lote_guia')
-                    ->where('id_guia_primer_tramo', $id)
-                    ->where('id_particion_lote_mineral', (int) $idPart)
-                    ->exists();
-                if (! $yaAsociado) {
-                    $exists = DB::table('particion_lote_mineral')
-                        ->where('id', (int) $idPart)
-                        ->where('estado', EstadoBase::Activo->value)
-                        ->exists();
-                    if (! $exists) {
-                        return response()->json(ApiResponse::error("Item {$idx}: id_particion_lote_mineral no existe o fue eliminada."), 422);
-                    }
-                }
+        if ($emisor === 'Proveedor' && ! empty($idProveedorEmisor)) {
+            $inconsistencia = GuiasPrimerTramoService::validar_proveedor_items($lotes, (int) $idProveedorEmisor);
+            if ($inconsistencia !== null) {
+                return response()->json(
+                    ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
+                    422,
+                );
             }
         }
 
-        // Validar que todos los items (historicos y nuevos) pertenezcan al
-        // proveedor declarado. Aplica sobre el array completo enviado por el
-        // frontend; los items que el operador quiere desvincular llegan
-        // simplemente omitidos en `lotes`, asi que no estan en este array.
-        $idProveedorDeclarado = (int) $request->input('id_proveedor');
-        $inconsistencia = $this->validar_proveedor_items($lotes, $idProveedorDeclarado);
-        if ($inconsistencia !== null) {
-            return response()->json(
-                ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
-                422,
-            );
-        }
-
-        $data = [
-            'id_sucursal' => $request->input('id_sucursal'),
-            'id_proveedor' => $request->input('id_proveedor'),
-            'id_concesion' => $request->input('id_concesion'),
-            'id_conductor' => $request->input('id_conductor'),
-            'id_vehiculo' => $request->input('id_vehiculo'),
-            'id_empresa_transporte' => $request->input('id_empresa_transporte'),
-            'id_vehiculo_carreta' => $request->input('id_vehiculo_carreta'),
-            'id_empresa_transporte_carreta' => $request->input('id_empresa_transporte_carreta'),
-            'motivo_traslado' => $request->input('motivo_traslado'),
-            'condicion_ingreso' => $request->input('condicion_ingreso'),
-            'fecha_inicio_traslado' => $request->input('fecha_inicio_traslado'),
-            'fecha_emision' => $request->input('fecha_emision'),
-            'fecha_en_planta' => $request->input('fecha_en_planta'),
-            'guia_remitente' => $request->input('guia_remitente'),
-            'guia_transportista' => $request->input('guia_transportista'),
-            'sin_guia_transportista' => $request->boolean('sin_guia_transportista'),
-            'id_recepcion_unidad' => $request->input('id_recepcion_unidad'),
-            'con_no_conformidad' => $request->boolean('con_no_conformidad'),
-            'peso_guia_remision' => $request->input('peso_guia_remision'),
-            'peso_vehicular_total' => $request->input('peso_vehicular_total'),
-            'motivo' => $request->input('motivo'),
-            'pesos_oficiales_lotes' => $request->input('pesos_oficiales_lotes'),
-        ];
-
-        $archivos = [
-            'guia_remitente' => $request->hasFile('documento_guia_remitente') ? $request->file('documento_guia_remitente') : null,
-            'guia_transportista' => $request->hasFile('documento_guia_transportista') ? $request->file('documento_guia_transportista') : null,
-            'nota_no_conformidad' => $request->hasFile('documento_nota_no_conformidad') ? $request->file('documento_nota_no_conformidad') : null,
-        ];
-
+        ['data' => $data, 'archivos' => $archivos] = $this->extract_guia_input($request, true);
         $resultado = GuiasPrimerTramoService::actualizar_guia($id, $data, $lotes, $archivos, $request);
 
         return response()->json($resultado, $this->http_status_from_service_result($resultado));
     }
 
     /**
-     * Anular una guía de primer tramo (cambiar su estado a inactivo).
+     * Anular una guía (cambiar su estado a Anulado).
      */
     public function anular_guia(Request $request, int $id): JsonResponse
     {
-        return response()->json(GuiasPrimerTramoService::anular_guia($id, $request));
+        $resultado = GuiasPrimerTramoService::anular_guia($id, $request);
+
+        return response()->json($resultado, $this->http_status_from_service_result($resultado));
     }
 }

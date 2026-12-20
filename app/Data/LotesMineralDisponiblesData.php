@@ -2,7 +2,6 @@
 
 namespace App\Data;
 
-use App\Modules\RecepcionUnidades\Data\RecepcionUnidadesData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\EstadoPesaje;
 use Illuminate\Support\Facades\DB;
@@ -130,19 +129,19 @@ class LotesMineralDisponiblesData
               AND NOT EXISTS (
                   SELECT 1
                   FROM lote_guia lg
-                  INNER JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
+                  INNER JOIN guia gpt ON gpt.id = lg.id_guia
                   WHERE lg.id_lote_mineral = lm.id
                     AND lg.id_particion_lote_mineral IS NULL
-                    AND gpt.estado = :estado_guia_activo_lotes
+                    AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo_lotes)
               )';
 
             $filtroPendienteParticiones = '
               AND NOT EXISTS (
                   SELECT 1
                   FROM lote_guia lg
-                  INNER JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
+                  INNER JOIN guia gpt ON gpt.id = lg.id_guia
                   WHERE lg.id_particion_lote_mineral = plm.id
-                    AND gpt.estado = :estado_guia_activo_particiones
+                    AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo_particiones)
               )';
 
             $params['estado_guia_activo_lotes'] = $estadoGuiaActivo;
@@ -237,15 +236,14 @@ class LotesMineralDisponiblesData
             vc.placa AS vehiculo_carreta_placa,
             ru.id_conductor,
             ru.id_empresa_transporte,
-            ru.guias AS guias_recepcion,
             ru.fecha_hora_ingreso as fecha_hora_ingreso_vehiculo,
             (
                 SELECT COUNT(*)
                 FROM lote_guia lg
-                INNER JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
+                INNER JOIN guia gpt ON gpt.id = lg.id_guia
                 WHERE lg.id_lote_mineral = lm.id
                   AND lg.id_particion_lote_mineral IS NULL
-                  AND gpt.estado = :estado_guia_activo
+                  AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo)
             ) AS en_guia
         FROM lote_mineral lm
         INNER JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
@@ -338,14 +336,13 @@ class LotesMineralDisponiblesData
             vc.placa AS vehiculo_carreta_placa,
             ru.id_conductor,
             ru.id_empresa_transporte,
-            ru.guias AS guias_recepcion,
             ru.fecha_hora_ingreso as fecha_hora_ingreso_vehiculo,
             (
                 SELECT COUNT(*)
                 FROM lote_guia lg
-                INNER JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
+                INNER JOIN guia gpt ON gpt.id = lg.id_guia
                 WHERE lg.id_particion_lote_mineral = plm.id
-                  AND gpt.estado = :estado_guia_activo
+                  AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo)
             ) AS en_guia
         FROM particion_lote_mineral plm
         INNER JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
@@ -422,24 +419,66 @@ class LotesMineralDisponiblesData
     }
 
     /**
-     * Derivar los datos de guías de la recepción (texto + archivos) desde el
-     * array JSON `guias`.
+     * Derivar los datos de guías de la recepción (texto + archivos) desde la
+     * tabla unificada `guia` (`momento = 'Entrada'`).
      *
      * La guía que corresponde al item es la del proveedor de la carga
      * (`lote_mineral.id_proveedor_minero`); si no hay entrada para ese
-     * proveedor se usa la primera del array.
+     * proveedor se usa la primera guía de entrada de la recepción.
      */
     private static function hidratar_guias_recepcion(object $row): void
     {
-        $guias = RecepcionUnidadesData::normalizar_guias($row->guias_recepcion ?? null);
-        $guia = RecepcionUnidadesData::guia_principal_de_json(
-            $row->guias_recepcion ?? null,
-            $row->id_proveedor_minero !== null ? (int) $row->id_proveedor_minero : null,
-        );
+        $idRecepcion = $row->id_recepcion_unidad_padre ?? $row->id_recepcion_unidad ?? null;
+        $guias = [];
+
+        if ($idRecepcion !== null) {
+            $rowsGuia = DB::select(
+                'SELECT id, id_proveedor_emisor, guia_remitente, guia_transportista, sin_guia_transportista, documentos
+                 FROM guia
+                 WHERE id_recepcion_unidad = :id_recepcion
+                   AND (momento = :momento_entrada OR momento IS NULL)
+                   AND (estado IS NULL OR estado <> :estado_eliminado)
+                 ORDER BY id ASC',
+                [
+                    'id_recepcion' => (int) $idRecepcion,
+                    'momento_entrada' => 'Entrada',
+                    'estado_eliminado' => EstadoBase::Eliminado->value,
+                ]
+            );
+
+            foreach ($rowsGuia as $g) {
+                $docs = is_string($g->documentos) ? json_decode($g->documentos, true) : (is_array($g->documentos) ? $g->documentos : []);
+                if (! is_array($docs)) {
+                    $docs = [];
+                }
+                $guias[] = [
+                    'id_guia' => (int) $g->id,
+                    'id_proveedor' => $g->id_proveedor_emisor !== null ? (int) $g->id_proveedor_emisor : null,
+                    'guia_remitente' => $g->guia_remitente !== null ? (string) $g->guia_remitente : null,
+                    'guia_transportista' => $g->guia_transportista !== null ? (string) $g->guia_transportista : null,
+                    'guia_remitente_archivo' => $docs['guia_remitente'] ?? null,
+                    'guia_transportista_archivo' => $docs['guia_transportista'] ?? null,
+                ];
+            }
+        }
+
+        $idProveedor = $row->id_proveedor_minero !== null ? (int) $row->id_proveedor_minero : null;
+        $guia = null;
+        if ($idProveedor !== null) {
+            foreach ($guias as $g) {
+                if ($g['id_proveedor'] === $idProveedor) {
+                    $guia = $g;
+                    break;
+                }
+            }
+        }
+        if ($guia === null && count($guias) > 0) {
+            $guia = $guias[0];
+        }
 
         $row->guias_recepcion = $guias;
-        $row->guia_remitente_recepcion = ($guia['guia_remitente'] ?? '') !== '' ? $guia['guia_remitente'] : null;
-        $row->guia_transportista_recepcion = ($guia['guia_transportista'] ?? '') !== '' ? $guia['guia_transportista'] : null;
+        $row->guia_remitente_recepcion = ($guia['guia_remitente'] ?? '') !== '' ? ($guia['guia_remitente'] ?? null) : null;
+        $row->guia_transportista_recepcion = ($guia['guia_transportista'] ?? '') !== '' ? ($guia['guia_transportista'] ?? null) : null;
         $row->documentos_programacion_recepcion = [
             'guia_remitente' => $guia['guia_remitente_archivo'] ?? null,
             'guia_transportista' => $guia['guia_transportista_archivo'] ?? null,

@@ -14,5 +14,6 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::post('/', 'crear_guia');
         Route::post('/{id}/update', 'actualizar_guia');
         Route::patch('/{id}/anular', 'anular_guia');
+        Route::post('/{id}/enviar-correo', 'enviar_correo');
     });
 });

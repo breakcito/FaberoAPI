@@ -11,28 +11,28 @@ class CondicionesComercialesPlantaData
      */
     public static function get_condiciones_por_planta(int $idPlanta, ?string $estado = null): array
     {
-        $query = DB::table('condicion_comercial_planta as ccp')
-            ->where('ccp.id_planta', $idPlanta);
+        $query = DB::table('condicion_comercial_cliente as ccc')
+            ->where('ccc.id_cliente', $idPlanta);
 
         if ($estado !== null && $estado !== '' && $estado !== 'Todos') {
-            $query->where('ccp.estado', $estado);
+            $query->where('ccc.estado', $estado);
         }
 
         $results = $query->select([
-            'ccp.id',
-            'ccp.id_planta',
-            'ccp.elemento_quimico',
-            'ccp.ley_inicio',
-            'ccp.ley_fin',
-            'ccp.maquila',
-            'ccp.recuperacion',
-            'ccp.consumo',
-            'ccp.riesgo_comercial',
-            'ccp.observacion',
-            'ccp.estado',
-            'ccp.created_at',
+            'ccc.id',
+            'ccc.id_cliente as id_planta',
+            'ccc.elemento_quimico',
+            'ccc.ley_inicio',
+            'ccc.ley_fin',
+            'ccc.maquila',
+            'ccc.recuperacion',
+            'ccc.consumo',
+            'ccc.riesgo_comercial',
+            'ccc.observacion',
+            'ccc.estado',
+            'ccc.created_at',
         ])
-            ->orderBy('ccp.id', 'DESC')
+            ->orderBy('ccc.id', 'DESC')
             ->get()
             ->toArray();
 
@@ -55,7 +55,21 @@ class CondicionesComercialesPlantaData
      */
     public static function get_condicion_por_id(int $id): ?object
     {
-        $row = DB::table('condicion_comercial_planta')
+        $row = DB::table('condicion_comercial_cliente')
+            ->select([
+                'id',
+                'id_cliente as id_planta',
+                'elemento_quimico',
+                'ley_inicio',
+                'ley_fin',
+                'maquila',
+                'recuperacion',
+                'consumo',
+                'riesgo_comercial',
+                'observacion',
+                'estado',
+                'created_at',
+            ])
             ->where('id', $id)
             ->first();
 

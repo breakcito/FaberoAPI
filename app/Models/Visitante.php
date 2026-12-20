@@ -18,5 +18,6 @@ class Visitante extends Model
         'apellido',
         'dni',
         'telefono',
+        'created_at',
     ];
 }

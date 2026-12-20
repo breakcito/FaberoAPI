@@ -2,8 +2,8 @@
 
 namespace App\Modules\CondicionesComercialesPlanta\Services;
 
-use App\Models\CondicionComercialPlanta;
-use App\Models\PlantaDestino;
+use App\Models\Cliente;
+use App\Models\CondicionComercialCliente;
 use App\Modules\CondicionesComercialesPlanta\Data\CondicionesComercialesPlantaData;
 use App\Shared\Enums\_Generic\ElementoQuimicoValorizacion;
 use App\Shared\Enums\_Generic\EstadoBase;
@@ -18,9 +18,9 @@ class CondicionesComercialesPlantaService
      */
     public static function get_condiciones_por_planta(int $idPlanta, ?string $estado = null): array
     {
-        $planta = PlantaDestino::find($idPlanta);
-        if (! $planta) {
-            return ApiResponse::error('La planta destino especificada no existe.');
+        $cliente = Cliente::find($idPlanta);
+        if (! $cliente) {
+            return ApiResponse::error('El cliente especificado no existe.');
         }
 
         $data = CondicionesComercialesPlantaData::get_condiciones_por_planta($idPlanta, $estado);
@@ -42,9 +42,9 @@ class CondicionesComercialesPlantaService
         ?float $riesgoComercial,
         ?string $observacion = null
     ): array {
-        $planta = PlantaDestino::find($idPlanta);
-        if (! $planta) {
-            return ApiResponse::error('La planta destino especificada no existe.');
+        $cliente = Cliente::find($idPlanta);
+        if (! $cliente) {
+            return ApiResponse::error('El cliente especificado no existe.');
         }
 
         $elementoEnum = ElementoQuimicoValorizacion::tryFrom($elementoQuimico);
@@ -58,8 +58,8 @@ class CondicionesComercialesPlantaService
 
         DB::beginTransaction();
         try {
-            $condicion = CondicionComercialPlanta::create([
-                'id_planta' => $idPlanta,
+            $condicion = CondicionComercialCliente::create([
+                'id_cliente' => $idPlanta,
                 'elemento_quimico' => $elementoEnum->value,
                 'ley_inicio' => $leyInicio,
                 'ley_fin' => $leyFinal,
@@ -98,7 +98,7 @@ class CondicionesComercialesPlantaService
         ?float $riesgoComercial,
         ?string $observacion = null
     ): array {
-        $condicion = CondicionComercialPlanta::find($id);
+        $condicion = CondicionComercialCliente::find($id);
         if (! $condicion) {
             return ApiResponse::error('La condición comercial de planta no existe.');
         }
@@ -141,7 +141,7 @@ class CondicionesComercialesPlantaService
      */
     public static function cambiar_estado_condicion(int $id, string $nuevoEstado): array
     {
-        $condicion = CondicionComercialPlanta::find($id);
+        $condicion = CondicionComercialCliente::find($id);
         if (! $condicion) {
             return ApiResponse::error('La condición comercial de planta no existe.');
         }

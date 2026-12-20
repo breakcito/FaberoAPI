@@ -18,15 +18,19 @@ use Illuminate\Support\Facades\DB;
 
 class ProgramacionDespachosService
 {
+    private const PESO_EPSILON = 0.001;
+
+    private const DEFAULT_ID_SUCURSAL = 1; // El Milagro
+
     /**
      * Listar despachos.
      *
      * @return array<string, mixed>
      */
-    public static function get_despachos(?int $idPlantaDestino, ?int $idEmpresa, ?string $fechaInicio, ?string $fechaFin): array
+    public static function get_despachos(?int $idCliente, ?int $idEmpresa, ?string $fechaInicio, ?string $fechaFin): array
     {
         $filtros = [
-            'id_planta_destino' => $idPlantaDestino,
+            'id_cliente' => $idCliente,
             'id_empresa' => $idEmpresa,
             'fecha_inicio' => $fechaInicio,
             'fecha_fin' => $fechaFin,
@@ -39,8 +43,7 @@ class ProgramacionDespachosService
     }
 
     /**
-     * Listar items (lotes y blendings) disponibles para despachar.
-     * Si llega `id_empresa` filtra por esa empresa (defensa + UX del modal).
+     * Listar items (lotes completos y blendings confirmados completos) disponibles para despachar.
      *
      * @return array<string, mixed>
      */
@@ -61,33 +64,38 @@ class ProgramacionDespachosService
     {
         $full = ProgramacionDespachosData::get_despacho_full($id);
         if ($full === null) {
-            return ApiResponse::error('Despacho no encontrado', 404);
+            return ApiResponse::error('Despacho no encontrado.');
         }
 
         return ApiResponse::success($full, 'Despacho obtenido correctamente');
     }
 
     /**
-     * Registrar un nuevo despacho y sus detalles (lotes / blendings).
+     * Registrar un nuevo despacho y sus detalles (lotes completos / blendings confirmados completos).
      *
-     * @param  array{id_planta_destino: int, id_empresa: int, detalles: array<int, array{id_lote_mineral?: int|null, id_blending?: int|null, peso_tomado: float|int, codigo_preliminar?: string|null}>}  $data
+     * @param  array{
+     *     id_cliente: int,
+     *     id_punto_destino?: int|null,
+     *     id_empresa: int,
+     *     detalles: array<int, array{id_lote_mineral?: int|null, id_blending?: int|null, peso_tomado?: float|int|null, codigo_preliminar?: string|null}>
+     * }  $data
      * @return array<string, mixed>
      */
     public static function crear_despacho(array $data, int $idEmpleadoRegistro): array
     {
-        $idPlantaDestino = (int) $data['id_planta_destino'];
+        $idCliente = (int) $data['id_cliente'];
+        $idPuntoDestino = ! empty($data['id_punto_destino']) ? (int) $data['id_punto_destino'] : null;
         $idEmpresa = (int) $data['id_empresa'];
         $detalles = $data['detalles'];
 
         if (empty($detalles)) {
-            return ApiResponse::error('Debe incluir al menos un item en el despacho.', 400);
+            return ApiResponse::error('Debe incluir al menos un item en el despacho.');
         }
 
-        // Validar que la empresa exista y esté activa.
         $empresaOk = EmpresasService::get_empresas(id_empresa: $idEmpresa, estado: EstadoBase::Activo);
         $empresaData = $empresaOk['data'] ?? null;
         if (! $empresaData) {
-            return ApiResponse::error('La empresa seleccionada no existe o no está activa.', 400);
+            return ApiResponse::error('La empresa seleccionada no existe o no está activa.');
         }
 
         try {
@@ -99,45 +107,33 @@ class ProgramacionDespachosService
                 reseteo: Periodo::Anual,
             );
         } catch (\Throwable $e) {
-            return ApiResponse::error('No se pudo generar el correlativo del despacho: '.$e->getMessage(), 500);
+            return ApiResponse::error('No se pudo generar el correlativo del despacho: '.$e->getMessage());
         }
 
+        $idDespacho = 0;
         try {
-            DB::transaction(function () use ($idPlantaDestino, $idEmpresa, $detalles, $idEmpleadoRegistro, $correlativo, &$idDespacho, &$advertencias) {
+            DB::transaction(function () use ($idCliente, $idPuntoDestino, $idEmpresa, $detalles, $idEmpleadoRegistro, $correlativo, &$idDespacho) {
                 $idDespacho = ProgramacionDespachosData::crear_despacho(
                     idEmpleadoRegistro: $idEmpleadoRegistro,
-                    idPlantaDestino: $idPlantaDestino,
+                    idCliente: $idCliente,
                     idEmpresa: $idEmpresa,
                     correlativo: $correlativo['correlativo'],
                     numeroCorrelativo: $correlativo['numero_correlativo'],
+                    idPuntoDestino: $idPuntoDestino,
                 );
 
-                $advertencias = [];
-
-                // Validar que no haya lotes/blendings duplicados en el mismo despacho.
                 $lotesEnDetalles = [];
                 $blendingsEnDetalles = [];
-                foreach ($detalles as $det) {
-                    if (isset($det['id_lote_mineral']) && $det['id_lote_mineral'] !== null) {
-                        $idLoteDup = (int) $det['id_lote_mineral'];
-                        if (in_array($idLoteDup, $lotesEnDetalles, true)) {
-                            throw new \RuntimeException("El lote ID {$idLoteDup} está duplicado en los items del despacho.");
-                        }
-                        $lotesEnDetalles[] = $idLoteDup;
-                    }
-                    if (isset($det['id_blending']) && $det['id_blending'] !== null) {
-                        $idBlendingDup = (int) $det['id_blending'];
-                        if (in_array($idBlendingDup, $blendingsEnDetalles, true)) {
-                            throw new \RuntimeException("El blending ID {$idBlendingDup} está duplicado en los items del despacho.");
-                        }
-                        $blendingsEnDetalles[] = $idBlendingDup;
-                    }
-                }
+                $pesoPorLote = [];
+                $pesoPorBlending = [];
 
                 foreach ($detalles as $det) {
-                    $idLote = isset($det['id_lote_mineral']) ? (int) $det['id_lote_mineral'] : null;
-                    $idBlending = isset($det['id_blending']) ? (int) $det['id_blending'] : null;
-                    $pesoTomado = (float) $det['peso_tomado'];
+                    $idLote = isset($det['id_lote_mineral']) && $det['id_lote_mineral'] !== null
+                        ? (int) $det['id_lote_mineral']
+                        : null;
+                    $idBlending = isset($det['id_blending']) && $det['id_blending'] !== null
+                        ? (int) $det['id_blending']
+                        : null;
                     $codigoPreliminar = isset($det['codigo_preliminar']) && is_string($det['codigo_preliminar']) && trim($det['codigo_preliminar']) !== ''
                         ? trim($det['codigo_preliminar'])
                         : null;
@@ -146,19 +142,64 @@ class ProgramacionDespachosService
                         throw new \RuntimeException('Cada item debe tener exactamente id_lote_mineral o id_blending, no ambos ni ninguno.');
                     }
 
-                    if ($pesoTomado <= 0) {
-                        throw new \RuntimeException('peso_tomado debe ser mayor a 0 en cada item.');
+                    if ($idLote !== null) {
+                        if (in_array($idLote, $lotesEnDetalles, true)) {
+                            throw new \RuntimeException("El lote ID {$idLote} está duplicado en los items del despacho.");
+                        }
+                        $lotesEnDetalles[] = $idLote;
+                    }
+                    if ($idBlending !== null) {
+                        if (in_array($idBlending, $blendingsEnDetalles, true)) {
+                            throw new \RuntimeException("El blending ID {$idBlending} está duplicado en los items del despacho.");
+                        }
+                        $blendingsEnDetalles[] = $idBlending;
                     }
 
-                    $pesoDisponible = self::get_peso_disponible_item($idLote, $idBlending, $idEmpresa);
-                    if ($pesoDisponible === null) {
-                        throw new \RuntimeException('Uno de los items seleccionados ya no está disponible.');
+                    $item = ProgramacionDespachosData::get_item_para_despacho($idLote, $idBlending, $idEmpresa);
+                    if ($item === null) {
+                        throw new \RuntimeException('Uno de los items seleccionados no existe o no pertenece a la empresa.');
                     }
-                    if ($pesoTomado > $pesoDisponible) {
+
+                    $pesoNeto = (float) $item['peso_neto'];
+                    $pesoActual = (float) $item['peso_actual'];
+
+                    if ($pesoNeto <= 0) {
+                        throw new \RuntimeException("El item {$item['correlativo']} no tiene peso neto válido para despachar.");
+                    }
+
+                    if ($item['tipo'] === 'LOTE') {
+                        if ($item['estado'] !== EstadoBase::Activo->value) {
+                            throw new \RuntimeException("El lote {$item['correlativo']} no está activo.");
+                        }
+                        if (! $item['esta_validado']) {
+                            throw new \RuntimeException("El lote {$item['correlativo']} aún no está validado.");
+                        }
+                        if (! $item['esta_valorizado']) {
+                            throw new \RuntimeException("El lote {$item['correlativo']} aún no está valorizado.");
+                        }
+                        if (abs($pesoActual - $pesoNeto) >= self::PESO_EPSILON) {
+                            throw new \RuntimeException("No se puede despachar el lote {$item['correlativo']} porque ya fue utilizado parcialmente.");
+                        }
+                    } else {
+                        if (! $item['esta_confirmado']) {
+                            throw new \RuntimeException("El blending {$item['correlativo']} aún no está confirmado.");
+                        }
+                        if (abs($pesoActual - $pesoNeto) >= self::PESO_EPSILON) {
+                            throw new \RuntimeException("No se puede despachar el blending {$item['correlativo']} porque ya fue utilizado parcialmente.");
+                        }
+                    }
+
+                    // Siempre se toma el peso completo del lote o blending (100% del peso neto).
+                    $pesoTomado = isset($det['peso_tomado']) && $det['peso_tomado'] !== null
+                        ? (float) $det['peso_tomado']
+                        : $pesoNeto;
+
+                    if (abs($pesoTomado - $pesoNeto) >= self::PESO_EPSILON) {
                         throw new \RuntimeException(sprintf(
-                            'peso_tomado (%.3f KG) excede el peso disponible (%.3f KG) de uno de los items.',
-                            $pesoTomado,
-                            $pesoDisponible
+                            'El item %s debe despacharse completo (peso neto: %.3f KG, enviado: %.3f KG).',
+                            $item['correlativo'],
+                            $pesoNeto,
+                            $pesoTomado
                         ));
                     }
 
@@ -166,40 +207,26 @@ class ProgramacionDespachosService
                         idDespacho: $idDespacho,
                         idBlending: $idBlending,
                         idLoteMineral: $idLote,
-                        pesoTomado: $pesoTomado,
+                        pesoTomado: $pesoNeto,
                         codigoPreliminar: $codigoPreliminar,
                     );
-                }
 
-                // Restar el peso tomado del peso_actual de cada lote/blending usado,
-                // dentro de la misma transaccion para que se revierta si algo falla.
-                $pesoPorLote = [];
-                $pesoPorBlending = [];
-                foreach ($detalles as $det) {
-                    $idL = isset($det['id_lote_mineral']) ? (int) $det['id_lote_mineral'] : null;
-                    $idB = isset($det['id_blending']) ? (int) $det['id_blending'] : null;
-                    $pT = (float) $det['peso_tomado'];
-                    if ($idL !== null) {
-                        $pesoPorLote[$idL] = ($pesoPorLote[$idL] ?? 0) + $pT;
-                    } elseif ($idB !== null) {
-                        $pesoPorBlending[$idB] = ($pesoPorBlending[$idB] ?? 0) + $pT;
+                    if ($idLote !== null) {
+                        $pesoPorLote[$idLote] = ($pesoPorLote[$idLote] ?? 0) + $pesoNeto;
+                    } else {
+                        $pesoPorBlending[$idBlending] = ($pesoPorBlending[$idBlending] ?? 0) + $pesoNeto;
                     }
                 }
+
                 foreach ($pesoPorLote as $idL => $pT) {
-                    DB::update(
-                        'UPDATE lote_mineral SET peso_actual = peso_actual - :peso WHERE id = :id',
-                        ['peso' => $pT, 'id' => $idL]
-                    );
+                    ProgramacionDespachosData::decrementar_peso_actual_lote($idL, $pT);
                 }
                 foreach ($pesoPorBlending as $idB => $pT) {
-                    DB::update(
-                        'UPDATE blending SET peso_actual = peso_actual - :peso WHERE id = :id',
-                        ['peso' => $pT, 'id' => $idB]
-                    );
+                    ProgramacionDespachosData::decrementar_peso_actual_blending($idB, $pT);
                 }
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
         $full = ProgramacionDespachosData::get_despacho_full($idDespacho);
@@ -208,7 +235,7 @@ class ProgramacionDespachosService
     }
 
     /**
-     * Anular un despacho. Solo permitido si todas sus distribuciones están en En Espera.
+     * Anular un despacho. Solo permitido si todas sus unidades están en En Espera.
      *
      * @return array<string, mixed>
      */
@@ -221,7 +248,7 @@ class ProgramacionDespachosService
                     EstadoDistribucion::EnEspera->value
                 );
                 if (! $allEspera) {
-                    throw new \RuntimeException('No se puede anular: hay distribuciones confirmadas o avanzadas.');
+                    throw new \RuntimeException('No se puede anular: hay unidades de despacho confirmadas o avanzadas.');
                 }
 
                 $ok = ProgramacionDespachosData::anular_despacho($id, $idEmpleadoAnulacion);
@@ -232,7 +259,7 @@ class ProgramacionDespachosService
                 ProgramacionDespachosData::restaurar_peso_actual_despacho_detalles($id);
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
         return ApiResponse::success(
@@ -242,58 +269,110 @@ class ProgramacionDespachosService
     }
 
     /**
-     * Crear una distribución para un despacho. Genera automáticamente la recepción_unidad correspondiente.
+     * Finalizar un despacho (`esta_finalizado = 1`, `id_empleado_fin`, y `fecha_hora_fin`
+     * protegido con `Schema::hasColumn`).
+     *
+     * @return array<string, mixed>
+     */
+    public static function finalizar_despacho(int $id, int $idEmpleadoFin): array
+    {
+        try {
+            DB::transaction(function () use ($id, $idEmpleadoFin) {
+                $despacho = ProgramacionDespachosData::get_despacho_basico($id);
+                if (! $despacho) {
+                    throw new \RuntimeException('Despacho no encontrado.');
+                }
+                if ((int) ($despacho->es_anulado ?? 0) === 1) {
+                    throw new \RuntimeException('No se puede finalizar un despacho anulado.');
+                }
+                if ((int) ($despacho->esta_finalizado ?? 0) === 1) {
+                    throw new \RuntimeException('El despacho ya se encuentra finalizado.');
+                }
+
+                $ok = ProgramacionDespachosData::finalizar_despacho($id, $idEmpleadoFin);
+                if (! $ok) {
+                    throw new \RuntimeException('No se pudo finalizar el despacho.');
+                }
+            });
+        } catch (\Throwable $e) {
+            return ApiResponse::error($e->getMessage());
+        }
+
+        return ApiResponse::success(
+            ProgramacionDespachosData::get_despacho_full($id),
+            'Despacho finalizado correctamente'
+        );
+    }
+
+    /**
+     * Crear una programación/unidad de despacho directamente en `recepcion_unidad`
+     * (`id_despacho`, `tipo_ingreso = 'Despacho de Mineral'`, `es_programacion = 1`,
+     * `id_sucursal` por defecto = 1 El Milagro).
      *
      * @param  array{
-     *     id_sucursal: int,
+     *     id_sucursal?: int|null,
      *     id_empresa_transporte: int,
      *     id_vehiculo: int,
-     *     id_empresa_transporte_carreta?: int|null,
      *     id_vehiculo_carreta?: int|null,
      *     id_tipo_vehiculo: int,
      *     id_conductor: int,
      *     fecha_estimada_llegada?: string|null,
-     *     detalles: array<int, array{id_despacho_detalle: int, peso_tomado: float|int}>,
+     *     detalles?: array<int, array{id_despacho_detalle: int, peso_tomado: float|int}>|null,
      * }  $data
      * @return array<string, mixed>
      */
     public static function crear_distribucion(int $idDespacho, array $data, int $idEmpleadoRegistro): array
     {
         $detalles = $data['detalles'] ?? [];
+        $idSucursal = ! empty($data['id_sucursal']) ? (int) $data['id_sucursal'] : self::DEFAULT_ID_SUCURSAL;
+        $idRecepcionUnidad = 0;
+        $advertencias = [];
 
         try {
-            DB::transaction(function () use ($idDespacho, $data, $detalles, $idEmpleadoRegistro, &$idDistribucion, &$idRecepcionUnidad, &$advertencias) {
-                $idEmpleadoAutoriza = $idEmpleadoRegistro;
+            DB::transaction(function () use ($idDespacho, $idSucursal, $data, $detalles, $idEmpleadoRegistro, &$idRecepcionUnidad, &$advertencias) {
+                $despacho = ProgramacionDespachosData::get_despacho_basico($idDespacho);
+                if (! $despacho) {
+                    throw new \RuntimeException('Despacho no encontrado.');
+                }
+                if ((int) ($despacho->es_anulado ?? 0) === 1) {
+                    throw new \RuntimeException('No se pueden programar unidades en un despacho anulado.');
+                }
+
                 $estadoInicial = EstadoDistribucion::EnEspera->value;
 
                 $logInicial = [
-                    RES_CambiosLog::crear($idEmpleadoAutoriza, 'Creación de distribución', [
+                    RES_CambiosLog::crear($idEmpleadoRegistro, 'Creación de programación de despacho', [
                         [
-                            'campo_bd' => 'estado',
-                            'campo' => 'Estado',
+                            'campo_bd' => 'estado_despacho',
+                            'campo' => 'Estado despacho',
                             'valor_anterior' => null,
                             'valor_nuevo' => $estadoInicial,
                         ],
                     ]),
                 ];
 
-                $idDistribucion = ProgramacionDespachosData::crear_distribucion(
-                    payload: [
-                        'id_despacho' => $idDespacho,
-                        'id_sucursal' => (int) $data['id_sucursal'],
-                        'id_empresa_transporte' => (int) $data['id_empresa_transporte'],
-                        'id_vehiculo' => (int) $data['id_vehiculo'],
-                        'id_empresa_transporte_carreta' => isset($data['id_empresa_transporte_carreta']) ? (int) $data['id_empresa_transporte_carreta'] : null,
-                        'id_vehiculo_carreta' => isset($data['id_vehiculo_carreta']) ? (int) $data['id_vehiculo_carreta'] : null,
-                        'id_empleado_registro' => $idEmpleadoRegistro,
-                        'fecha_estimada_llegada' => $data['fecha_estimada_llegada'] ?? null,
-                        'estado' => $estadoInicial,
-                    ],
-                    logCambiosInicial: $logInicial,
-                );
+                $idRecepcionUnidad = ProgramacionDespachosData::crear_recepcion_unidad_despacho([
+                    'id_despacho' => $idDespacho,
+                    'id_sucursal' => $idSucursal,
+                    'id_empleado_autoriza' => $idEmpleadoRegistro,
+                    'id_empresa_transporte' => (int) $data['id_empresa_transporte'],
+                    'id_vehiculo' => (int) $data['id_vehiculo'],
+                    'id_vehiculo_carreta' => ! empty($data['id_vehiculo_carreta'])
+                        ? (int) $data['id_vehiculo_carreta']
+                        : null,
+                    'id_tipo_vehiculo' => (int) $data['id_tipo_vehiculo'],
+                    'id_conductor' => (int) $data['id_conductor'],
+                    'tipo_ingreso' => 'Despacho de Mineral',
+                    'fecha_estimada_llegada' => $data['fecha_estimada_llegada'] ?? null,
+                    'estado_despacho' => $estadoInicial,
+                    'estado' => $estadoInicial,
+                    'es_programacion' => 1,
+                    'es_recepcion_ficticia' => 0,
+                    'log_cambios' => json_encode($logInicial),
+                    'created_at' => now()->toDateTimeString(),
+                ]);
 
-                $advertencias = [];
-
+                // Los pesos en distribucion_detalle al programar son aproximados/referenciales.
                 foreach ($detalles as $det) {
                     $idDespachoDetalle = (int) $det['id_despacho_detalle'];
                     $pesoTomado = (float) $det['peso_tomado'];
@@ -302,55 +381,26 @@ class ProgramacionDespachosService
                         throw new \RuntimeException('peso_tomado debe ser mayor a 0 en cada detalle.');
                     }
 
-                    // Validar contra el peso_actual del item (despacho_detalle), que es
-                    // la fuente de verdad para el saldo disponible de este item específico.
                     $dd = ProgramacionDespachosData::get_despacho_detalle($idDespachoDetalle);
                     if (! $dd || (int) $dd['id_despacho'] !== $idDespacho) {
                         throw new \RuntimeException('Uno de los despacho_detalle no pertenece al despacho.');
                     }
                     $pesoDisponibleItem = (float) $dd['peso_actual'];
-                    if ($pesoTomado > $pesoDisponibleItem) {
+                    if ($pesoTomado > $pesoDisponibleItem + self::PESO_EPSILON) {
                         throw new \RuntimeException(sprintf(
-                            'peso_tomado (%.3f KG) excede el peso disponible (%.3f KG) de uno de los items.',
+                            'peso_tomado (%.3f KG) excede el peso referencial pendiente (%.3f KG) de uno de los items.',
                             $pesoTomado,
                             $pesoDisponibleItem
                         ));
                     }
 
                     $countPrev = ProgramacionDespachosData::count_distribuciones_por_despacho_detalle($idDespachoDetalle);
-                    $pesoActualAntes = (float) $dd['peso_actual'];
-                    // numero_particion = null SOLO si la primera distribucion del detalle
-                    // consume todo el peso pendiente (no hubo particion previa). A partir de
-                    // la segunda distribucion, siempre se enumera 2, 3, 4... aunque se
-                    // consuma el resto, porque ya estaba particionado.
-                    $numeroParticion = ($countPrev === 0 && $pesoTomado >= $pesoActualAntes)
+                    $numeroParticion = ($countPrev === 0 && $pesoTomado >= $pesoDisponibleItem)
                         ? null
                         : ($countPrev + 1);
 
-                    // NOTA: validación de fecha_estimada_llegada duplicada desactivada
-                    // temporalmente. El helper
-                    // ProgramacionDespachosData::count_distribuciones_by_despacho_and_fecha()
-                    // está disponible y funciona (verificado con tinker: count=0 con tabla
-                    // vacía). Si querés re-habilitar el check, descomentar el bloque siguiente
-                    // y verificar que el server no tenga cache de opcache que sirva código
-                    // viejo.
-                    //
-                    // $fechaEstimada = $data['fecha_estimada_llegada'] ?? null;
-                    // if ($fechaEstimada) {
-                    //     $countDup = ProgramacionDespachosData::count_distribuciones_by_despacho_and_fecha(
-                    //         idDespacho: $idDespacho,
-                    //         fechaEstimada: $fechaEstimada,
-                    //     );
-                    //     if ($countDup > 0) {
-                    //         throw new \RuntimeException(sprintf(
-                    //             'Ya existe una distribución con fecha estimada %s para este despacho. Use una fecha distinta.',
-                    //             $fechaEstimada
-                    //         ));
-                    //     }
-                    // }
-
                     ProgramacionDespachosData::insertar_distribucion_detalle(
-                        idDistribucion: $idDistribucion,
+                        idRecepcionUnidad: $idRecepcionUnidad,
                         idDespachoDetalle: $idDespachoDetalle,
                         numeroParticion: $numeroParticion,
                         pesoTomado: $pesoTomado,
@@ -362,31 +412,12 @@ class ProgramacionDespachosService
                     );
                 }
 
-                $idRecepcionUnidad = ProgramacionDespachosData::crear_recepcion_unidad_despacho([
-                    'id_distribucion' => $idDistribucion,
-                    'id_empleado_autoriza' => $idEmpleadoAutoriza,
-                    'id_empresa_transporte' => (int) $data['id_empresa_transporte'],
-                    'id_vehiculo' => (int) $data['id_vehiculo'],
-                    'id_vehiculo_carreta' => ! empty($data['id_vehiculo_carreta'])
-                        ? (int) $data['id_vehiculo_carreta']
-                        : null,
-                    'id_tipo_vehiculo' => (int) $data['id_tipo_vehiculo'],
-                    'id_conductor' => (int) $data['id_conductor'],
-                    'id_sucursal' => (int) $data['id_sucursal'],
-                    'tipo_ingreso' => 'Despacho de Mineral',
-                    'fecha_estimada_llegada' => $data['fecha_estimada_llegada'] ?? null,
-                    'estado' => EstadoDistribucion::EnEspera->value,
-                    'es_programacion' => 1,
-                    'es_recepcion_ficticia' => 0,
-                    'created_at' => now()->toDateTimeString(),
-                ]);
-
                 $capacidad = ProgramacionDespachosData::get_capacidad_vehiculo((int) $data['id_vehiculo']);
                 $pesoTotal = array_sum(array_map(static fn ($d) => (float) $d['peso_tomado'], $detalles));
 
                 if ($capacidad !== null && $pesoTotal > $capacidad) {
                     $advertencias[] = sprintf(
-                        'El peso total de la distribución (%.3f TN) supera la capacidad del vehículo (%.3f TN).',
+                        'El peso total aproximado de la programación (%.3f TN) supera la capacidad del vehículo (%.3f TN).',
                         $pesoTotal,
                         $capacidad
                     );
@@ -396,26 +427,18 @@ class ProgramacionDespachosService
                     $coincidencias = ProgramacionDespachosData::get_distribuciones_con_misma_fecha_estimada(
                         $idDespacho,
                         (string) $data['fecha_estimada_llegada'],
-                        $idDistribucion
+                        $idRecepcionUnidad
                     );
                     if (! empty($coincidencias)) {
                         $advertencias[] = sprintf(
-                            'Ya existe(n) %d distribución(es) en este despacho con la misma fecha estimada de llegada.',
+                            'Ya existe(n) %d programación(es) en este despacho con la misma fecha estimada de llegada.',
                             count($coincidencias)
                         );
                     }
                 }
-
-                if (! empty($advertencias)) {
-                    // Las advertencias no son cambios de campos reales, son solo
-                    // información efímera. Se devuelven en la respuesta de la API
-                    // y se muestran como toasts al usuario, pero no se persisten
-                    // en log_cambios (que está reservado para cambios de estado
-                    // y de campos reales de la tabla distribucion).
-                }
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
         $full = ProgramacionDespachosData::get_despacho_full($idDespacho);
@@ -423,79 +446,66 @@ class ProgramacionDespachosService
         return ApiResponse::success(
             [
                 'despacho' => $full,
-                'id_distribucion' => $idDistribucion,
-                'id_recepcion_unidad' => $idRecepcionUnidad ?? null,
-                'advertencias' => $advertencias ?? [],
+                'id_recepcion_unidad' => $idRecepcionUnidad,
+                'advertencias' => $advertencias,
             ],
-            'Distribución registrada correctamente'
+            'Programación de despacho registrada correctamente'
         );
     }
 
     /**
-     * Agregar un detalle (carga) a una distribución existente.
-     *
-     * El detalle representa la asignación de un lote del despacho a la distribución
-     * con un peso estimado a tomar. El pesaje real se hace después vía
-     * `pesar_distribucion_detalle`.
+     * Agregar un detalle (carga) a una unidad de despacho (`recepcion_unidad`).
      *
      * @param  array{id_despacho_detalle: int, peso_tomado: float|int}  $data
      * @return array<string, mixed>
      */
-    public static function agregar_detalle_distribucion(int $idDistribucion, array $data, int $idEmpleadoRegistro): array
+    public static function agregar_detalle_distribucion(int $idRecepcionUnidad, array $data, int $idEmpleadoRegistro): array
     {
         $idDespachoDetalle = (int) ($data['id_despacho_detalle'] ?? 0);
         $pesoTomado = (float) ($data['peso_tomado'] ?? 0);
 
         if ($idDespachoDetalle <= 0) {
-            return ApiResponse::error('Debe indicar el despacho_detalle a asignar.', 422);
+            return ApiResponse::error('Debe indicar el despacho_detalle a asignar.');
         }
         if ($pesoTomado <= 0) {
-            return ApiResponse::error('El peso a tomar debe ser mayor a 0.', 422);
+            return ApiResponse::error('El peso a tomar debe ser mayor a 0.');
         }
 
         try {
-            return DB::transaction(function () use ($idDistribucion, $idDespachoDetalle, $pesoTomado) {
-                $distribucion = ProgramacionDespachosData::get_distribucion($idDistribucion);
-                if (! $distribucion) {
-                    return ApiResponse::error('La distribución no existe.', 404);
+            return DB::transaction(function () use ($idRecepcionUnidad, $idDespachoDetalle, $pesoTomado) {
+                $unidad = ProgramacionDespachosData::get_distribucion($idRecepcionUnidad);
+                if (! $unidad) {
+                    return ApiResponse::error('La unidad de despacho no existe.');
                 }
 
-                $idDespacho = (int) $distribucion['id_despacho'];
+                $idDespacho = (int) $unidad['id_despacho'];
 
                 $despachoDetalle = ProgramacionDespachosData::get_despacho_detalle($idDespachoDetalle);
                 if (! $despachoDetalle) {
-                    return ApiResponse::error('El despacho_detalle no existe.', 404);
+                    return ApiResponse::error('El despacho_detalle no existe.');
                 }
                 if ((int) $despachoDetalle['id_despacho'] !== $idDespacho) {
-                    return ApiResponse::error('El despacho_detalle no pertenece al despacho de la distribución.', 422);
+                    return ApiResponse::error('El despacho_detalle no pertenece al despacho de la unidad.');
                 }
 
                 $pesoActual = (float) $despachoDetalle['peso_actual'];
-                if ($pesoTomado > $pesoActual + 0.0001) {
+                if ($pesoTomado > $pesoActual + self::PESO_EPSILON) {
                     return ApiResponse::error(
-                        sprintf('El peso a tomar (%.3f KG) excede el peso pendiente del lote (%.3f KG).', $pesoTomado, $pesoActual),
-                        422
+                        sprintf('El peso a tomar (%.3f KG) excede el peso pendiente del item (%.3f KG).', $pesoTomado, $pesoActual)
                     );
                 }
 
-                // Validar que el lote no esté ya asignado a esta distribución.
-                $yaAsignado = DB::selectOne(
-                    'SELECT COUNT(*) AS total FROM distribucion_detalle
-                     WHERE id_distribucion = :id_dist AND id_despacho_detalle = :id_dd',
-                    ['id_dist' => $idDistribucion, 'id_dd' => $idDespachoDetalle]
-                );
-                if ($yaAsignado && (int) $yaAsignado->total > 0) {
-                    return ApiResponse::error('Este lote ya está asignado a la distribución.', 422);
+                if (ProgramacionDespachosData::existe_detalle_en_recepcion_unidad($idRecepcionUnidad, $idDespachoDetalle)) {
+                    return ApiResponse::error('Este item ya está asignado a la unidad de despacho.');
                 }
 
-                // numero_particion = null SOLO si es la primera distribución y consume todo.
                 $countPrev = ProgramacionDespachosData::count_distribuciones_por_despacho_detalle($idDespachoDetalle);
                 $numeroParticion = ($countPrev === 0 && $pesoTomado >= $pesoActual)
                     ? null
                     : ($countPrev + 1);
 
                 $idDetalle = ProgramacionDespachosData::insertar_distribucion_detalle(
-                    idDistribucion: $idDistribucion,
+                    idRecepcionUnidad: $idRecepcionUnidad,
                     idDespachoDetalle: $idDespachoDetalle,
                     numeroParticion: $numeroParticion,
                     pesoTomado: $pesoTomado,
@@ -508,307 +518,238 @@ class ProgramacionDespachosService
 
                 $detalle = ProgramacionDespachosData::get_detalle_by_id_with_lote($idDetalle);
 
-                return ApiResponse::success($detalle, 'Carga asignada a la distribución.');
+                return ApiResponse::success($detalle, 'Carga asignada a la unidad de despacho.');
             });
         } catch (\Throwable $e) {
-            \Log::error('agregar_detalle_distribucion: '.$e->getMessage(), ['exception' => $e]);
-
-            return ApiResponse::error('No se pudo asignar la carga a la distribución: '.$e->getMessage(), 500);
+            return ApiResponse::error('No se pudo asignar la carga: '.$e->getMessage());
         }
     }
 
     /**
-     * Listar los despacho_detalle del despacho original que aún NO están asignados a
-     * esta distribución. Usado en Balanza (recepcion-mineral) para presentar al
-     * operador los lotes que puede cargar.
+     * Listar los despacho_detalle aún no asignados a una recepcion_unidad.
      *
      * @return array<int, object>
      */
-    public static function get_lotes_disponibles_para_distribucion(int $idDistribucion): array
+    public static function get_lotes_disponibles_para_distribucion(int $idRecepcionUnidad): array
     {
-        $distribucion = ProgramacionDespachosData::get_distribucion($idDistribucion);
-        if (! $distribucion) {
+        $unidad = ProgramacionDespachosData::get_distribucion($idRecepcionUnidad);
+        if (! $unidad) {
             return [];
         }
-        $idDespacho = (int) $distribucion['id_despacho'];
 
-        $sql = '
-            SELECT
-                dd.id,
-                dd.id_despacho,
-                dd.id_lote_mineral,
-                dd.id_blending,
-                dd.peso_tomado,
-                dd.peso_actual,
-                CASE
-                    WHEN dd.id_lote_mineral IS NOT NULL THEN "LOTE"
-                    ELSE "BLEND"
-                END AS tipo_item,
-                lm.correlativo AS lote_correlativo,
-                bl.correlativo AS blending_correlativo,
-                p.razon_social AS proveedor_razon_social
-            FROM despacho_detalle dd
-            LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
-            LEFT JOIN blending bl ON bl.id = dd.id_blending
-            LEFT JOIN proveedor p
-                ON p.id = COALESCE(lm.id_proveedor_minero, bl.id_empresa)
-            WHERE dd.id_despacho = :id_despacho
-              AND dd.peso_actual > 0
-              AND dd.id NOT IN (
-                  SELECT ddid.id_despacho_detalle
-                  FROM distribucion_detalle ddid
-                  WHERE ddid.id_distribucion = :id_dist
-              )
-            ORDER BY dd.id ASC
-        ';
-
-        return DB::select($sql, [
-            'id_despacho' => $idDespacho,
-            'id_dist' => $idDistribucion,
-        ]);
+        return ProgramacionDespachosData::get_lotes_disponibles_para_distribucion(
+            (int) $unidad['id_despacho'],
+            $idRecepcionUnidad
+        );
     }
 
     /**
-     * Confirmar una distribución (En Espera → En Planta). Marca también la recepción_unidad relacionada.
+     * Confirmar una unidad de despacho (En Espera → En Planta).
      *
-     * @param  bool  $notificar  Si es false no se avisa a la balanza por WebSocket.
-     *                           Se usa cuando el llamador ya avisa (p.ej. la
-     *                           confirmación de una programación de recepción,
-     *                           que confirma en cascada la distribución).
      * @return array<string, mixed>
      */
-    public static function confirmar_distribucion(int $id, int $idEmpleadoRecepcion, bool $notificar = true): array
+    public static function confirmar_distribucion(int $idRecepcionUnidad, int $idEmpleadoRecepcion, bool $notificar = true): array
     {
         try {
-            DB::transaction(function () use ($id, $idEmpleadoRecepcion) {
-                $dist = ProgramacionDespachosData::get_distribucion($id);
-                if (! $dist) {
-                    throw new \RuntimeException('Distribución no encontrada.');
+            DB::transaction(function () use ($idRecepcionUnidad, $idEmpleadoRecepcion) {
+                $unidad = ProgramacionDespachosData::get_distribucion($idRecepcionUnidad);
+                if (! $unidad) {
+                    throw new \RuntimeException('Unidad de despacho no encontrada.');
                 }
-                if ($dist['estado'] !== EstadoDistribucion::EnEspera->value) {
-                    throw new \RuntimeException('Solo se pueden confirmar distribuciones en estado "En Espera".');
+                if ($unidad['estado_despacho'] !== EstadoDistribucion::EnEspera->value) {
+                    throw new \RuntimeException('Solo se pueden confirmar unidades en estado "En Espera".');
                 }
 
                 $nuevoEstado = EstadoDistribucion::EnPlanta->value;
-                $logExistente = $dist['log_cambios'] ?? [];
-                $logNuevo = RES_CambiosLog::crear($idEmpleadoRecepcion, 'Confirmación de distribución', [
+                $logExistente = $unidad['log_cambios'] ?? [];
+                $logNuevo = RES_CambiosLog::crear($idEmpleadoRecepcion, 'Confirmación de llegada a planta', [
                     [
-                        'campo_bd' => 'estado',
-                        'campo' => 'Estado',
+                        'campo_bd' => 'estado_despacho',
+                        'campo' => 'Estado despacho',
                         'valor_anterior' => EstadoDistribucion::EnEspera->value,
                         'valor_nuevo' => $nuevoEstado,
                     ],
                 ]);
 
-                ProgramacionDespachosData::update_distribucion($id, [
-                    'estado' => $nuevoEstado,
+                $updates = [
+                    'id_empleado_recepcion' => $idEmpleadoRecepcion,
+                    'fecha_hora_ingreso' => now()->toDateTimeString(),
+                    'estado' => EstadoUnidad::EnPlanta->value,
+                    'estado_despacho' => $nuevoEstado,
                     'log_cambios' => json_encode(array_merge($logExistente, [$logNuevo])),
-                ]);
+                ];
 
-                $recepcionId = self::get_recepcion_unidad_id_para_distribucion($id);
-                if ($recepcionId !== null) {
-                    $updateRec = [
-                        'id_empleado_recepcion' => $idEmpleadoRecepcion,
-                        'fecha_hora_ingreso' => now()->toDateTimeString(),
-                        'estado' => EstadoDistribucion::EnPlanta->value,
-                    ];
-                    $recRow = DB::table('recepcion_unidad')->where('id', $recepcionId)->first();
-                    if ($recRow && empty($recRow->id_ticket_recepcion_unidades)) {
-                        $tkt = RecepcionUnidadesData::generar_ticket_recepcion_unidad();
-                        $updateRec['id_ticket_recepcion_unidades'] = $tkt['id'];
-                    }
-                    ProgramacionDespachosData::update_recepcion_unidad($recepcionId, $updateRec);
+                $recRow = ProgramacionDespachosData::get_recepcion_unidad_raw($idRecepcionUnidad);
+                if ($recRow && empty($recRow->id_ticket_recepcion_unidades)) {
+                    $tkt = RecepcionUnidadesData::generar_ticket_recepcion_unidad();
+                    $updates['id_ticket_recepcion_unidades'] = $tkt['id'];
                 }
+
+                ProgramacionDespachosData::update_recepcion_unidad($idRecepcionUnidad, $updates);
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
-        $dist = ProgramacionDespachosData::get_distribucion($id);
-        $dist['log_cambios'] = $dist['log_cambios'] ?? null;
-
-        // La recepción de unidad del despacho pasa a "En Planta": entra a la
-        // lista de unidades para pesar, así que se avisa por WebSocket.
         if ($notificar) {
-            $recepcionDespachoId = self::get_recepcion_unidad_id_para_distribucion($id);
-            if ($recepcionDespachoId !== null) {
-                UnidadesParaPesarNotifier::notificar($recepcionDespachoId);
-            }
+            UnidadesParaPesarNotifier::notificar($idRecepcionUnidad);
         }
 
-        return ApiResponse::success($dist, 'Distribución confirmada correctamente');
+        return ApiResponse::success(
+            ProgramacionDespachosData::get_distribucion($idRecepcionUnidad),
+            'Unidad de despacho confirmada correctamente'
+        );
     }
 
     /**
-     * Registrar la salida de planta de una distribución (En Planta → Salió de Planta).
+     * Registrar salida de planta (En Planta → Salió de Planta).
      *
      * @return array<string, mixed>
      */
-    public static function registrar_salida(int $id, int $idEmpleadoOperador, ?string $observacion): array
+    public static function registrar_salida(int $idRecepcionUnidad, int $idEmpleadoOperador, ?string $observacion): array
     {
         try {
-            DB::transaction(function () use ($id, $idEmpleadoOperador, $observacion) {
-                $dist = ProgramacionDespachosData::get_distribucion($id);
-                if (! $dist) {
-                    throw new \RuntimeException('Distribución no encontrada.');
+            DB::transaction(function () use ($idRecepcionUnidad, $idEmpleadoOperador, $observacion) {
+                $unidad = ProgramacionDespachosData::get_distribucion($idRecepcionUnidad);
+                if (! $unidad) {
+                    throw new \RuntimeException('Unidad de despacho no encontrada.');
                 }
-                if ($dist['estado'] !== EstadoDistribucion::EnPlanta->value) {
-                    throw new \RuntimeException('Solo se puede registrar salida cuando la distribución está "En Planta".');
+                if ($unidad['estado_despacho'] !== EstadoDistribucion::EnPlanta->value) {
+                    throw new \RuntimeException('Solo se puede registrar salida cuando la unidad está "En Planta".');
                 }
 
                 $nuevoEstado = EstadoDistribucion::SalioDePlanta->value;
-                $logExistente = $dist['log_cambios'] ?? [];
+                $logExistente = $unidad['log_cambios'] ?? [];
                 $logNuevo = RES_CambiosLog::crear($idEmpleadoOperador, 'Salida de planta', [
                     [
-                        'campo_bd' => 'estado',
-                        'campo' => 'Estado',
+                        'campo_bd' => 'estado_despacho',
+                        'campo' => 'Estado despacho',
                         'valor_anterior' => EstadoDistribucion::EnPlanta->value,
                         'valor_nuevo' => $nuevoEstado,
                     ],
                 ]);
 
-                ProgramacionDespachosData::update_distribucion($id, [
-                    'estado' => $nuevoEstado,
+                $updates = [
+                    'estado' => EstadoUnidad::FueraDePlanta->value,
+                    'estado_despacho' => $nuevoEstado,
+                    'estado_salida' => EstadoSalida::ConCarga->value,
+                    'fecha_hora_salida' => now()->toDateTimeString(),
                     'log_cambios' => json_encode(array_merge($logExistente, [$logNuevo])),
-                ]);
-
-                $recepcionId = self::get_recepcion_unidad_id_para_distribucion($id);
-                if ($recepcionId !== null) {
-                    $updates = [
-                        'estado' => EstadoUnidad::FueraDePlanta->value,
-                        'estado_salida' => EstadoSalida::ConCarga->value,
-                        'fecha_hora_salida' => now()->toDateTimeString(),
-                    ];
-                    if ($observacion !== null) {
-                        $updates['observacion_salida'] = $observacion;
-                    }
-                    ProgramacionDespachosData::update_recepcion_unidad($recepcionId, $updates);
+                ];
+                if ($observacion !== null) {
+                    $updates['observacion_salida'] = $observacion;
                 }
+
+                ProgramacionDespachosData::update_recepcion_unidad($idRecepcionUnidad, $updates);
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
-        $dist = ProgramacionDespachosData::get_distribucion($id);
-
-        return ApiResponse::success($dist, 'Salida de planta registrada correctamente');
+        return ApiResponse::success(
+            ProgramacionDespachosData::get_distribucion($idRecepcionUnidad),
+            'Salida de planta registrada correctamente'
+        );
     }
 
     /**
-     * Registrar la llegada al cliente (Salió de Planta → Llegó al Cliente).
+     * Registrar llegada al cliente (Salió de Planta → Llegó al Cliente).
      *
      * @return array<string, mixed>
      */
-    public static function registrar_llegada(int $id, int $idEmpleadoOperador): array
+    public static function registrar_llegada(int $idRecepcionUnidad, int $idEmpleadoOperador): array
     {
         try {
-            DB::transaction(function () use ($id, $idEmpleadoOperador) {
-                $dist = ProgramacionDespachosData::get_distribucion($id);
-                if (! $dist) {
-                    throw new \RuntimeException('Distribución no encontrada.');
+            DB::transaction(function () use ($idRecepcionUnidad, $idEmpleadoOperador) {
+                $unidad = ProgramacionDespachosData::get_distribucion($idRecepcionUnidad);
+                if (! $unidad) {
+                    throw new \RuntimeException('Unidad de despacho no encontrada.');
                 }
-                if ($dist['estado'] !== EstadoDistribucion::SalioDePlanta->value) {
-                    throw new \RuntimeException('Solo se puede registrar llegada cuando la distribución está "Salió de Planta".');
+                if ($unidad['estado_despacho'] !== EstadoDistribucion::SalioDePlanta->value) {
+                    throw new \RuntimeException('Solo se puede registrar llegada cuando la unidad está "Salió de Planta".');
                 }
 
                 $nuevoEstado = EstadoDistribucion::LlegoAlCliente->value;
-                $logExistente = $dist['log_cambios'] ?? [];
+                $logExistente = $unidad['log_cambios'] ?? [];
                 $logNuevo = RES_CambiosLog::crear($idEmpleadoOperador, 'Llegó al cliente', [
                     [
-                        'campo_bd' => 'estado',
-                        'campo' => 'Estado',
+                        'campo_bd' => 'estado_despacho',
+                        'campo' => 'Estado despacho',
                         'valor_anterior' => EstadoDistribucion::SalioDePlanta->value,
                         'valor_nuevo' => $nuevoEstado,
                     ],
                 ]);
 
-                ProgramacionDespachosData::update_distribucion($id, [
-                    'estado' => $nuevoEstado,
+                ProgramacionDespachosData::update_recepcion_unidad($idRecepcionUnidad, [
+                    'estado_despacho' => $nuevoEstado,
                     'log_cambios' => json_encode(array_merge($logExistente, [$logNuevo])),
                 ]);
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
-        $dist = ProgramacionDespachosData::get_distribucion($id);
-
-        return ApiResponse::success($dist, 'Llegada al cliente registrada correctamente');
+        return ApiResponse::success(
+            ProgramacionDespachosData::get_distribucion($idRecepcionUnidad),
+            'Llegada al cliente registrada correctamente'
+        );
     }
 
     /**
      * Persistir los datos reportados por el cliente (fecha de llegada + datos por detalle).
      *
-     * Valida que la distribución esté en un estado que permita registrar/editar la
-     * llegada: `Salió de Planta` (primer registro) o `Llegó al Cliente` (edición).
-     * NO cambia el estado de la distribución.
-     *
      * @param  array{
      *     fecha_llegada_cliente: string,
-     *     detalles: array<int, array{
-     *         id_detalle: int,
-     *         peso_neto_cliente?: float|null,
-     *         codigo_cliente?: string|null,
-     *         ley_oro_cliente?: float|null,
-     *         ley_plata_cliente?: float|null,
-     *         ley_humedad_cliente?: float|null,
-     *     }>
+     *     detalles: array<int, array<string, mixed>>
      * }  $data
      * @return array<string, mixed>
      */
-    public static function actualizar_datos_cliente(int $idDistribucion, array $data, int $idEmpleadoOperador): array
+    public static function actualizar_datos_cliente(int $idRecepcionUnidad, array $data, int $idEmpleadoOperador): array
     {
         $fechaLlegada = $data['fecha_llegada_cliente'] ?? null;
         $detalles = $data['detalles'] ?? [];
 
         if (! is_string($fechaLlegada) || $fechaLlegada === '') {
-            return ApiResponse::error('Debe indicar la fecha de llegada al cliente.', 422);
+            return ApiResponse::error('Debe indicar la fecha de llegada al cliente.');
         }
         if (! is_array($detalles)) {
-            return ApiResponse::error('El detalle de datos del cliente es inválido.', 422);
+            return ApiResponse::error('El detalle de datos del cliente es inválido.');
         }
 
+        $idDespacho = 0;
         try {
-            DB::transaction(function () use ($idDistribucion, $fechaLlegada, $detalles, $idEmpleadoOperador) {
-                $dist = ProgramacionDespachosData::get_distribucion($idDistribucion);
-                if (! $dist) {
-                    throw new \RuntimeException('Distribución no encontrada.');
+            DB::transaction(function () use ($idRecepcionUnidad, $fechaLlegada, $detalles, $idEmpleadoOperador, &$idDespacho) {
+                $unidad = ProgramacionDespachosData::get_distribucion($idRecepcionUnidad);
+                if (! $unidad) {
+                    throw new \RuntimeException('Unidad de despacho no encontrada.');
                 }
 
-                $estadoActual = $dist['estado'] ?? null;
+                $idDespacho = (int) $unidad['id_despacho'];
+                $estadoActual = $unidad['estado_despacho'] ?? null;
                 if ($estadoActual !== EstadoDistribucion::SalioDePlanta->value
                     && $estadoActual !== EstadoDistribucion::LlegoAlCliente->value) {
                     throw new \RuntimeException(
-                        'Solo se pueden registrar datos del cliente cuando la distribución '
+                        'Solo se pueden registrar datos del cliente cuando la unidad '
                         .'está en estado "Salió de Planta" o "Llegó al Cliente".'
                     );
                 }
 
-                $logExistente = is_string($dist['log_cambios'] ?? null)
-                    ? json_decode($dist['log_cambios'], true) ?? []
-                    : ($dist['log_cambios'] ?? []);
+                $logExistente = is_array($unidad['log_cambios'] ?? null) ? $unidad['log_cambios'] : [];
                 $logsNuevos = [];
 
-                // 1) Fecha de llegada al cliente (a nivel distribución).
-                $fechaAnterior = $dist['fecha_llegada_cliente'] ?? null;
-                if (ProgramacionDespachosData::update_distribucion_fecha_llegada($idDistribucion, $fechaLlegada)) {
-                    if ($fechaAnterior !== $fechaLlegada) {
-                        $logsNuevos[] = RES_CambiosLog::crear($idEmpleadoOperador, 'Edición datos del cliente', [
-                            [
-                                'campo_bd' => 'fecha_llegada_cliente',
-                                'campo' => 'Fecha llegada cliente',
-                                'valor_anterior' => $fechaAnterior,
-                                'valor_nuevo' => $fechaLlegada,
-                            ],
-                        ]);
-                    }
+                $fechaAnterior = $unidad['fecha_llegada_cliente'] ?? null;
+                ProgramacionDespachosData::update_distribucion_fecha_llegada($idRecepcionUnidad, $fechaLlegada);
+                if ($fechaAnterior !== $fechaLlegada) {
+                    $logsNuevos[] = RES_CambiosLog::crear($idEmpleadoOperador, 'Edición datos del cliente', [
+                        [
+                            'campo_bd' => 'fecha_llegada_cliente',
+                            'campo' => 'Fecha llegada cliente',
+                            'valor_anterior' => $fechaAnterior,
+                            'valor_nuevo' => $fechaLlegada,
+                        ],
+                    ]);
                 }
 
-                // 2) Datos por detalle (peso neto cliente, código, leyes, humedad).
-                //    Solo se persisten en BD; NO se registran en `log_cambios` para
-                //    no saturar el historial de la distribución con cambios menores.
-                //    El log sólo refleja cambios a nivel distribución: `estado` y
-                //    `fecha_llegada_cliente`.
                 $camposCliente = [
                     'peso_neto_cliente',
                     'codigo_cliente',
@@ -835,136 +776,53 @@ class ProgramacionDespachosService
                         $datosDetalle[$campo] = $valorNuevo;
                     }
 
-                    if (empty($datosDetalle)) {
-                        continue;
+                    if (! empty($datosDetalle)) {
+                        ProgramacionDespachosData::update_detalle_datos_cliente($idDetalle, $datosDetalle);
                     }
-
-                    ProgramacionDespachosData::update_detalle_datos_cliente($idDetalle, $datosDetalle);
                 }
 
-                // Auto-transición de estado: si la distribución aún estaba
-                // en "Salió de Planta" al guardar los datos del cliente, la
-                // marcamos como "Llegó al Cliente" (acción esperada del
-                // operador). Si ya estaba en "Llegó al Cliente", no hace nada.
+                $updates = [];
                 if ($estadoActual === EstadoDistribucion::SalioDePlanta->value) {
                     $nuevoEstado = EstadoDistribucion::LlegoAlCliente->value;
                     $logsNuevos[] = RES_CambiosLog::crear(
                         $idEmpleadoOperador,
-                        'Llego al cliente',
+                        'Llegó al cliente',
                         [[
-                            'campo_bd' => 'estado',
-                            'campo' => 'Estado',
+                            'campo_bd' => 'estado_despacho',
+                            'campo' => 'Estado despacho',
                             'valor_anterior' => $estadoActual,
                             'valor_nuevo' => $nuevoEstado,
                         ]],
                     );
-                    ProgramacionDespachosData::update_distribucion($idDistribucion, [
-                        'estado' => $nuevoEstado,
-                    ]);
-                    $estadoActual = $nuevoEstado;
+                    $updates['estado_despacho'] = $nuevoEstado;
                 }
 
                 if (! empty($logsNuevos)) {
-                    ProgramacionDespachosData::update_distribucion($idDistribucion, [
-                        'log_cambios' => json_encode(array_merge($logExistente, $logsNuevos)),
-                    ]);
+                    $updates['log_cambios'] = json_encode(array_merge($logExistente, $logsNuevos));
+                }
+
+                if (! empty($updates)) {
+                    ProgramacionDespachosData::update_recepcion_unidad($idRecepcionUnidad, $updates);
                 }
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
-        // Recargar la distribución completa para devolver la versión actualizada al frontend.
-        $distribucionActualizada = ProgramacionDespachosData::get_despacho_full(
-            (int) ProgramacionDespachosData::get_distribucion($idDistribucion)['id_despacho']
-        );
-
         return ApiResponse::success(
-            $distribucionActualizada,
+            ProgramacionDespachosData::get_despacho_full($idDespacho),
             'Datos del cliente guardados correctamente.'
         );
     }
 
     /**
-     * Obtener el peso actual disponible de un lote o blending (helper privado).
+     * Registrar el pesaje (tara/bruto/neto) de un detalle de `distribucion_detalle`.
      *
-     * Lee directamente `peso_actual` (en KG), que ya se mantiene decrementado
-     * por `crear_despacho` al crear cada `despacho_detalle`. Históricamente esta
-     * query restaba además `SUM(dd.peso_tomado)`, lo que provocaba doble
-     * descuento y rechazos inválidos al crear un despacho.
-     *
-     * Adicionalmente valida que el lote/blending pertenezca a la `id_empresa`
-     * indicada (defensa frente a IDs cruzados entre empresas).
-     */
-    private static function get_peso_disponible_item(?int $idLote, ?int $idBlending, int $idEmpresa): ?float
-    {
-        if ($idLote !== null) {
-            $row = DB::selectOne(
-                'SELECT peso_actual AS peso_disponible
-                 FROM lote_mineral
-                 WHERE id = :id
-                   AND id_empresa = :id_empresa
-                   AND esta_validado = 1',
-                ['id' => $idLote, 'id_empresa' => $idEmpresa]
-            );
-
-            return $row && $row->peso_disponible !== null ? (float) $row->peso_disponible : null;
-        }
-        if ($idBlending !== null) {
-            $row = DB::selectOne(
-                'SELECT peso_actual AS peso_disponible
-                 FROM blending
-                 WHERE id = :id
-                   AND id_empresa = :id_empresa',
-                ['id' => $idBlending, 'id_empresa' => $idEmpresa]
-            );
-
-            return $row && $row->peso_disponible !== null ? (float) $row->peso_disponible : null;
-        }
-
-        return null;
-    }
-
-    /**
-     * Obtener la placa de un vehículo (helper privado).
-     */
-    private static function get_placa_vehiculo(int $idVehiculo): ?string
-    {
-        $row = DB::selectOne('SELECT placa FROM vehiculo WHERE id = :id', ['id' => $idVehiculo]);
-
-        return $row?->placa;
-    }
-
-    /**
-     * Encontrar la recepcion_unidad relacionada a una distribución creada por este módulo.
-     * Lookup directo por columna `recepcion_unidad.id_distribucion` (sin heurística de JOINs).
-     */
-    private static function get_recepcion_unidad_id_para_distribucion(int $idDistribucion): ?int
-    {
-        $row = DB::table('recepcion_unidad')
-            ->where('id_distribucion', $idDistribucion)
-            ->value('id');
-
-        return $row !== null ? (int) $row : null;
-    }
-
-    /**
-     * Registrar el pesaje (tara/bruto/neto) de un detalle de distribución.
-     * Soporta guardados parciales: solo tara, solo bruto, o ambos.
-     * Genera un ticket_balanza en el primer pesaje y lo persiste.
-     * Calcula merma contra peso_tomado del lote (peso húmedo → peso seco)
-     * y devuelve advertencias si supera el 1%.
-     *
-     * @param  array{
-     *     peso_tara?: float|int|string|null,
-     *     peso_bruto?: float|int|string|null,
-     *     confirmar_tara?: bool|null,
-     *     confirmar_bruto?: bool|null
-     * }  $data
+     * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public static function pesar_distribucion_detalle(
-        int $idDistribucion,
+        int $idRecepcionUnidad,
         int $idDetalle,
         array $data,
         int $idEmpleadoOperador
@@ -982,9 +840,6 @@ class ProgramacionDespachosService
             ? (bool) $data['confirmar_bruto']
             : null;
 
-        // Si la operacion es solo un toggle de confirmacion (sin enviar peso),
-        // no exigimos valores: el caso valido es "desbloquear tara" o "desbloquear
-        // bruto" sin tocar el valor numerico.
         $esSoloToggle =
             $pesoTaraInput === null
             && $pesoBrutoInput === null
@@ -992,13 +847,13 @@ class ProgramacionDespachosService
 
         if (! $esSoloToggle) {
             if ($pesoTaraInput === null && $pesoBrutoInput === null) {
-                return ApiResponse::error('Debe ingresar al menos peso_tara o peso_bruto.', 422);
+                return ApiResponse::error('Debe ingresar al menos peso_tara o peso_bruto.');
             }
             if ($pesoTaraInput !== null && $pesoTaraInput <= 0) {
-                return ApiResponse::error('El peso tara debe ser mayor a 0.', 422);
+                return ApiResponse::error('El peso tara debe ser mayor a 0.');
             }
             if ($pesoBrutoInput !== null && $pesoBrutoInput <= 0) {
-                return ApiResponse::error('El peso bruto debe ser mayor a 0.', 422);
+                return ApiResponse::error('El peso bruto debe ser mayor a 0.');
             }
         }
 
@@ -1007,17 +862,16 @@ class ProgramacionDespachosService
         $pesoNeto = null;
 
         try {
-            DB::transaction(function () use ($idDistribucion, $idDetalle, $data, $pesoTaraInput, $pesoBrutoInput, $confirmarTaraInput, $confirmarBrutoInput, &$idTicket, &$pesoNeto, &$advertencias) {
+            DB::transaction(function () use ($idRecepcionUnidad, $idDetalle, $data, $pesoTaraInput, $pesoBrutoInput, $confirmarTaraInput, $confirmarBrutoInput, &$idTicket, &$pesoNeto, &$advertencias) {
                 $detalle = ProgramacionDespachosData::get_detalle_by_id_with_lote($idDetalle);
                 if (! $detalle) {
-                    throw new \RuntimeException('Detalle de distribución no encontrado.');
+                    throw new \RuntimeException('Detalle no encontrado.');
                 }
 
-                if ((int) $detalle['id_distribucion'] !== $idDistribucion) {
-                    throw new \RuntimeException('El detalle no pertenece a la distribución indicada.');
+                if ((int) $detalle['id_recepcion_unidad'] !== $idRecepcionUnidad) {
+                    throw new \RuntimeException('El detalle no pertenece a la unidad de despacho indicada.');
                 }
 
-                // Aplicar regla "el enviado pisa, el no enviado conserva".
                 $pesoTaraFinal = $pesoTaraInput !== null
                     ? $pesoTaraInput
                     : ($detalle['peso_tara'] !== null ? (float) $detalle['peso_tara'] : 0.0);
@@ -1025,19 +879,16 @@ class ProgramacionDespachosService
                     ? $pesoBrutoInput
                     : ($detalle['peso_bruto'] !== null ? (float) $detalle['peso_bruto'] : 0.0);
 
-                // Validar tara < bruto solo si ambos presentes y > 0.
                 if ($pesoTaraFinal > 0 && $pesoBrutoFinal > 0 && $pesoTaraFinal >= $pesoBrutoFinal) {
                     throw new \RuntimeException('El peso tara debe ser menor que el peso bruto.');
                 }
 
-                // Generar ticket lazy: solo si no existe.
                 $idTicket = $detalle['id_ticket_balanza'] !== null ? (int) $detalle['id_ticket_balanza'] : null;
                 if (! $idTicket) {
                     $ticket = ProgramacionDespachosData::generar_ticket_balanza();
                     $idTicket = $ticket['id'];
                 }
 
-                // Calcular peso_neto solo si ambos > 0.
                 $pesoNetoLocal = ($pesoTaraFinal > 0 && $pesoBrutoFinal > 0)
                     ? round($pesoBrutoFinal - $pesoTaraFinal, 3)
                     : null;
@@ -1045,21 +896,17 @@ class ProgramacionDespachosService
                 ProgramacionDespachosData::update_detalle_pesaje(
                     $idDetalle,
                     $idTicket,
-                    $pesoTaraInput,    // null si no se envió en este save
-                    $pesoBrutoInput,   // null si no se envió en este save
+                    $pesoTaraInput,
+                    $pesoBrutoInput,
                     $pesoNetoLocal,
-                    $confirmarTaraInput,    // null = no tocar flag
-                    $confirmarBrutoInput    // null = no tocar flag
+                    $confirmarTaraInput,
+                    $confirmarBrutoInput
                 );
 
                 if (array_key_exists('observaciones', $data)) {
                     ProgramacionDespachosData::update_detalle_observaciones($idDetalle, $data['observaciones']);
                 }
 
-                // Calcular merma solo si peso_neto disponible y humedad > 0.
-                // La humedad viene del origen del detalle:
-                //   - id_blending poblado → blending.ley_humedad
-                //   - id_lote_mineral poblado → lote_mineral.ley_humedad
                 $pesoNeto = $pesoNetoLocal;
                 $esBlending = isset($detalle['detalle_id_blending']) && $detalle['detalle_id_blending'] !== null;
                 $humedad = $esBlending
@@ -1071,7 +918,6 @@ class ProgramacionDespachosService
                     $factorSeco = 1 - ($humedad / 100);
                     $pesoTomadoSeco = $pesoTomadoHumedo * $factorSeco;
                     $pesoNetoRealSeco = $pesoNetoLocal * $factorSeco;
-                    // Diferencia con signo: real - target. Negativo = merma (falta), positivo = excedente (sobra).
                     $diferenciaSeca = $pesoNetoRealSeco - $pesoTomadoSeco;
                     $absDiff = abs($diferenciaSeca);
                     $mermaPct = $pesoTomadoSeco > 0 ? ($absDiff / $pesoTomadoSeco) * 100 : 0.0;
@@ -1079,13 +925,13 @@ class ProgramacionDespachosService
                     if ($mermaPct > 1.0) {
                         if ($diferenciaSeca < 0) {
                             $advertencias[] = sprintf(
-                                'Falta peso vs P.Seco distribuido (Merma: %.2f Kg, -%.2f%%)',
+                                'Falta peso vs P.Seco programado (Merma: %.2f Kg, -%.2f%%)',
                                 $absDiff,
                                 $mermaPct
                             );
                         } else {
                             $advertencias[] = sprintf(
-                                'Sobra peso vs P.Seco distribuido (Excedente: %.2f Kg, +%.2f%%)',
+                                'Sobra peso vs P.Seco programado (Excedente: %.2f Kg, +%.2f%%)',
                                 $absDiff,
                                 $mermaPct
                             );
@@ -1094,7 +940,7 @@ class ProgramacionDespachosService
                 }
             });
         } catch (\Throwable $e) {
-            return ApiResponse::error($e->getMessage(), 400);
+            return ApiResponse::error($e->getMessage());
         }
 
         return ApiResponse::success([
@@ -1108,44 +954,34 @@ class ProgramacionDespachosService
     /**
      * Actualizar y confirmar/desconfirmar la ley final (Oro o Plata) de un despacho_detalle.
      *
-     * @return array{success:bool, data:mixed, message:string, errors?:mixed}
+     * @return array<string, mixed>
      */
     public static function actualizar_ley_final(int $idDetalle, string $elemento, float $leyFinal, bool $confirmada): array
     {
         $dd = ProgramacionDespachosData::get_despacho_detalle($idDetalle);
         if (! $dd) {
-            return ApiResponse::error('El item de despacho no existe.', 404);
+            return ApiResponse::error('El item de despacho no existe.');
         }
 
         $esOro = strtolower($elemento) === 'oro';
-        $estaValorizado = $esOro ? (bool) ($dd['esta_valorizado_oro'] ?? false) : (bool) ($dd['esta_valorizado_plata'] ?? false);
-        if ($estaValorizado) {
-            return ApiResponse::error("No se puede modificar la ley final de {$elemento} porque este item ya se encuentra valorizado en venta.", 422);
+        $campoValorizado = $esOro ? 'esta_valorizado_oro' : 'esta_valorizado_plata';
+        if (! empty($dd[$campoValorizado])) {
+            return ApiResponse::error("No se puede modificar la ley final de {$elemento} porque este item ya se encuentra valorizado en venta.");
         }
 
         if ($confirmada) {
             if ($leyFinal < 0) {
-                return ApiResponse::error('La ley final no puede ser negativa.', 422);
+                return ApiResponse::error('La ley final no puede ser negativa.');
             }
 
-            // Validar que todas las distribuciones tengan fecha de llegada y leyes de cliente
             $totalDist = ProgramacionDespachosData::count_distribuciones_por_despacho_detalle($idDetalle);
             if ($totalDist === 0) {
-                return ApiResponse::error('El item aún no tiene distribuciones asociadas.', 422);
+                return ApiResponse::error('El item aún no tiene unidades de despacho asociadas.');
             }
 
-            $distribucionesIncompletas = DB::table('distribucion_detalle as ddt')
-                ->join('distribucion as di', 'di.id', '=', 'ddt.id_distribucion')
-                ->where('ddt.id_despacho_detalle', $idDetalle)
-                ->where(function ($q) use ($esOro) {
-                    $q->whereNull('di.fecha_llegada_cliente')
-                        ->orWhereNull($esOro ? 'ddt.ley_oro_cliente' : 'ddt.ley_plata_cliente')
-                        ->orWhere($esOro ? 'ddt.ley_oro_cliente' : 'ddt.ley_plata_cliente', '<=', 0);
-                })
-                ->count();
-
-            if ($distribucionesIncompletas > 0) {
-                return ApiResponse::error("Para confirmar la ley final de {$elemento}, todas las distribuciones deben tener fecha de llegada y ley de cliente registrada.", 422);
+            $incompletas = ProgramacionDespachosData::count_distribuciones_incompletas_para_ley($idDetalle, $esOro);
+            if ($incompletas > 0) {
+                return ApiResponse::error("Para confirmar la ley final de {$elemento}, todas las unidades de despacho deben tener fecha de llegada y ley de cliente registrada.");
             }
         }
 
@@ -1160,28 +996,27 @@ class ProgramacionDespachosService
     }
 
     /**
-     * Actualiza las observaciones de un detalle de distribución.
+     * Actualiza las observaciones de un detalle de `distribucion_detalle`.
      *
      * @return array<string, mixed>
      */
     public static function actualizar_observaciones_detalle(
-        int $idDistribucion,
+        int $idRecepcionUnidad,
         int $idDetalle,
         ?string $observaciones
     ): array {
         $detalle = ProgramacionDespachosData::get_detalle_by_id_with_lote($idDetalle);
         if (! $detalle) {
-            return ApiResponse::error('Detalle de distribución no encontrado.', 404);
+            return ApiResponse::error('Detalle no encontrado.');
         }
-        if ((int) $detalle['id_distribucion'] !== $idDistribucion) {
-            return ApiResponse::error('El detalle no pertenece a la distribución indicada.', 400);
+        if ((int) $detalle['id_recepcion_unidad'] !== $idRecepcionUnidad) {
+            return ApiResponse::error('El detalle no pertenece a la unidad de despacho indicada.');
         }
 
         ProgramacionDespachosData::update_detalle_observaciones($idDetalle, $observaciones);
-        $detalleActualizado = ProgramacionDespachosData::get_detalle_by_id_with_lote($idDetalle);
 
         return ApiResponse::success([
-            'detalle' => $detalleActualizado,
+            'detalle' => ProgramacionDespachosData::get_detalle_by_id_with_lote($idDetalle),
         ], 'Observaciones actualizadas correctamente.');
     }
 }

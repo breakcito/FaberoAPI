@@ -2,6 +2,7 @@
 
 namespace App\Modules\ProgramarRecepcion\Controllers;
 
+use App\Modules\ProgramarRecepcion\Data\ProgramarRecepcionData;
 use App\Modules\ProgramarRecepcion\Services\ProgramarRecepcionService;
 use App\Shared\Enums\_Generic\EstadoSalida;
 use App\Shared\Responses\ApiResponse;
@@ -13,9 +14,6 @@ use Illuminate\Validation\Rule;
 
 class ProgramarRecepcionController extends Controller
 {
-    /**
-     * Listar programaciones (opcionalmente solo pendientes).
-     */
     public function get_programaciones(Request $request): JsonResponse
     {
         $estadoConfirmacion = $request->query('estado_confirmacion');
@@ -34,21 +32,36 @@ class ProgramarRecepcionController extends Controller
         return response()->json(ProgramarRecepcionService::get_programaciones($filtros));
     }
 
-    /**
-     * Detalle completo de una programación: cabecera + visita asociada + vehículos + visitantes.
-     */
     public function get_programacion(int $id): JsonResponse
     {
         return response()->json(ProgramarRecepcionService::get_programacion($id));
     }
 
-    /**
-     * Crear una nueva programación.
-     *
-     * El proveedor de la carga y las guías viajan en el contrato nuevo:
-     * `proveedores` (ids) y `guias` (una entrada por proveedor). Los archivos
-     * de cada guía suben aparte en `guias_archivos[<índice>][guia_*]`.
-     */
+    public function get_despachos_activos(): JsonResponse
+    {
+        return response()->json(ProgramarRecepcionService::get_despachos_activos());
+    }
+
+    public function get_clientes(): JsonResponse
+    {
+        return response()->json(ProgramarRecepcionService::get_clientes());
+    }
+
+    public function get_puntos_origen_proveedor(int $id): JsonResponse
+    {
+        return response()->json(ProgramarRecepcionService::get_puntos_origen_proveedor($id));
+    }
+
+    public function get_puntos_destino_cliente(int $id): JsonResponse
+    {
+        return response()->json(ProgramarRecepcionService::get_puntos_destino_cliente($id));
+    }
+
+    public function get_concesiones_proveedor(int $id): JsonResponse
+    {
+        return response()->json(ProgramarRecepcionService::get_concesiones_proveedor($id));
+    }
+
     public function crear_programacion(Request $request): JsonResponse
     {
         $authUser = $request->attributes->get('auth_user');
@@ -58,7 +71,7 @@ class ProgramarRecepcionController extends Controller
 
         $data = $this->contrato_creacion($request);
 
-        $validator = Validator::make($data, self::REGLAS_CONTRATO);
+        $validator = Validator::make($data, self::reglas_contrato());
         if ($validator->fails()) {
             return response()->json(ApiResponse::error($validator->errors()->first()), 400);
         }
@@ -68,12 +81,6 @@ class ProgramarRecepcionController extends Controller
         return response()->json(ProgramarRecepcionService::crear_programacion($data));
     }
 
-    /**
-     * Actualizar una programación (solo si aún no fue confirmada).
-     *
-     * `tipo_ingreso` no forma parte del contrato de actualización: queda
-     * bloqueado y el backend lo ignora aunque llegue en el request.
-     */
     public function actualizar_programacion(Request $request, int $id): JsonResponse
     {
         $authUser = $request->attributes->get('auth_user');
@@ -83,7 +90,7 @@ class ProgramarRecepcionController extends Controller
 
         $data = $this->contrato_creacion($request);
 
-        $validator = Validator::make($data, self::REGLAS_CONTRATO);
+        $validator = Validator::make($data, self::reglas_contrato());
         if ($validator->fails()) {
             return response()->json(ApiResponse::error($validator->errors()->first()), 400);
         }
@@ -95,14 +102,6 @@ class ProgramarRecepcionController extends Controller
         ));
     }
 
-    /**
-     * Confirmar una programación (la marca como 'En Planta' y registra id_empleado_recepcion).
-     * Acepta opcionalmente `observacion` y archivos `evidencias[]` (multipart) para
-     * persistir también en `recepcion_unidad` con su entrada en `log_cambios`.
-     *
-     * El proveedor y las guías NO se modifican aquí: los conserva la
-     * programación (misma fila de `recepcion_unidad`).
-     */
     public function confirmar_programacion(Request $request, int $id): JsonResponse
     {
         $authUser = $request->attributes->get('auth_user');
@@ -158,10 +157,6 @@ class ProgramarRecepcionController extends Controller
         ));
     }
 
-    /**
-     * Editar la observación y/o evidencias de una recepción ya confirmada.
-     * Persiste los cambios en `recepcion_unidad` con su entrada en `log_cambios`.
-     */
     public function actualizar_observacion_evidencias(Request $request, int $id): JsonResponse
     {
         $authUser = $request->attributes->get('auth_user');
@@ -207,49 +202,80 @@ class ProgramarRecepcionController extends Controller
     }
 
     /**
-     * Reglas de validación del contrato de creación/edición.
-     *
-     * @var array<string, string>
+     * @return array<string, mixed>
      */
-    private const REGLAS_CONTRATO = [
-        'id_empresa_transporte' => 'required|integer|exists:empresa_transporte,id',
-        'id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
-        'id_tipo_vehiculo' => 'nullable|integer|exists:tipo_vehiculo,id',
-        'id_conductor' => 'nullable|integer|exists:conductor,id',
-        'id_sucursal' => 'nullable|integer|exists:sucursal,id',
-        'id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
-        'fecha_estimada_llegada' => 'nullable|date',
-        'observacion' => 'nullable|string',
-        'tipo_ingreso' => 'nullable|string|max:50',
-        'proveedores' => 'required|array|min:1',
-        'proveedores.*' => 'integer|exists:proveedor,id',
-        'guias' => 'nullable|array',
-        'guias.*.id_proveedor' => 'required|integer|exists:proveedor,id',
-        'guias.*.guia_remitente' => 'nullable|string|max:20',
-        'guias.*.guia_transportista' => 'nullable|string|max:20',
-        'guias.*.guia_remitente_archivo' => 'nullable|array',
-        'guias.*.guia_remitente_archivo.url' => 'nullable|string|max:255',
-        'guias.*.guia_remitente_archivo.path_relativo' => 'nullable|string|max:255',
-        'guias.*.guia_remitente_archivo.nombre_original' => 'nullable|string|max:255',
-        'guias.*.guia_remitente_archivo.extension' => 'nullable|string|max:20',
-        'guias.*.guia_transportista_archivo' => 'nullable|array',
-        'guias.*.guia_transportista_archivo.url' => 'nullable|string|max:255',
-        'guias.*.guia_transportista_archivo.path_relativo' => 'nullable|string|max:255',
-        'guias.*.guia_transportista_archivo.nombre_original' => 'nullable|string|max:255',
-        'guias.*.guia_transportista_archivo.extension' => 'nullable|string|max:20',
-    ];
+    private static function reglas_contrato(): array
+    {
+        return [
+            'id_empresa_transporte' => 'required|integer|exists:empresa_transporte,id',
+            'id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
+            'id_tipo_vehiculo' => 'nullable|integer|exists:tipo_vehiculo,id',
+            'id_conductor' => 'nullable|integer|exists:conductor,id',
+            'id_sucursal' => 'nullable|integer|exists:sucursal,id',
+            'id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
+            'fecha_estimada_llegada' => 'nullable|date',
+            'observacion' => 'nullable|string',
+            'tipo_ingreso' => [
+                'nullable',
+                'string',
+                Rule::in([
+                    ProgramarRecepcionData::TIPO_RECEPCION_MINERAL,
+                    ProgramarRecepcionData::TIPO_DESPACHO_MINERAL,
+                    ProgramarRecepcionData::TIPO_OTROS_SERVICIOS,
+                ]),
+            ],
+            'id_despacho' => [
+                'nullable',
+                'integer',
+                'exists:despacho,id',
+                'required_if:tipo_ingreso,'.ProgramarRecepcionData::TIPO_DESPACHO_MINERAL,
+            ],
+            'proveedores' => 'nullable|array',
+            'proveedores.*' => 'integer|exists:proveedor,id',
+            'clientes' => 'nullable|array',
+            'clientes.*' => 'integer|exists:cliente,id',
+            'guias' => 'nullable|array',
+            'guias.*.id' => 'nullable|integer',
+            'guias.*.id_proveedor' => 'nullable|integer|exists:proveedor,id',
+            'guias.*.id_proveedor_emisor' => 'nullable|integer|exists:proveedor,id',
+            'guias.*.id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'guias.*.id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
+            'guias.*.id_concesion' => 'nullable|integer|exists:concesion,id',
+            'guias.*.peso_guia_remision' => 'nullable|numeric|min:0',
+            'guias.*.fecha_emision' => 'nullable|date',
+            'guias.*.fecha_inicio_traslado' => 'nullable|date',
+            'guias.*.guia_remitente' => 'nullable|string|max:20',
+            'guias.*.guia_transportista' => 'nullable|string|max:20',
+            'guias.*.guia_remitente_archivo' => 'nullable|array',
+            'guias.*.guia_remitente_archivo.url' => 'nullable|string|max:255',
+            'guias.*.guia_remitente_archivo.path_relativo' => 'nullable|string|max:255',
+            'guias.*.guia_remitente_archivo.nombre_original' => 'nullable|string|max:255',
+            'guias.*.guia_remitente_archivo.extension' => 'nullable|string|max:20',
+            'guias.*.guia_transportista_archivo' => 'nullable|array',
+            'guias.*.guia_transportista_archivo.url' => 'nullable|string|max:255',
+            'guias.*.guia_transportista_archivo.path_relativo' => 'nullable|string|max:255',
+            'guias.*.guia_transportista_archivo.nombre_original' => 'nullable|string|max:255',
+            'guias.*.guia_transportista_archivo.extension' => 'nullable|string|max:20',
+            'guias.*.documentos' => 'nullable|array',
+        ];
+    }
 
     /**
-     * Armar el contrato de datos de la programación desde el request.
-     *
-     * `proveedores` y `guias` pueden llegar como array (JSON body) o como
-     * string JSON (FormData multipart, que es lo que usa el formulario por
-     * los archivos adjuntos).
+     * @return array<string, mixed>
      */
     private function contrato_creacion(Request $request): array
     {
         $data = $request->all();
+
+        if (isset($data['tipo_ingreso']) && $data['tipo_ingreso'] === '') {
+            $data['tipo_ingreso'] = null;
+        }
+        if (isset($data['id_despacho']) && $data['id_despacho'] === '') {
+            $data['id_despacho'] = null;
+        }
+
         $data['proveedores'] = self::decodificar_lista_int($request->input('proveedores'));
+        $data['clientes'] = self::decodificar_lista_int($request->input('clientes'));
         $data['guias'] = self::decodificar_guias($request->input('guias'));
         $data['guias_archivos'] = $request->file('guias_archivos', []);
 
@@ -257,9 +283,6 @@ class ProgramarRecepcionController extends Controller
     }
 
     /**
-     * Decodificar una lista de enteros que puede llegar como array o como
-     * string JSON (FormData).
-     *
      * @return array<int, int>
      */
     private static function decodificar_lista_int(mixed $valor): array
@@ -285,9 +308,6 @@ class ProgramarRecepcionController extends Controller
     }
 
     /**
-     * Decodificar el array de guías, que puede llegar como array o como
-     * string JSON (FormData).
-     *
      * @return array<int, mixed>
      */
     private static function decodificar_guias(mixed $valor): array

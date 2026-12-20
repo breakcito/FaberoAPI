@@ -4,6 +4,8 @@ namespace App\Modules\ValidacionDistribucion\Data;
 
 use App\Data\GuiasData;
 use App\Shared\Enums\_Generic\EstadoBase;
+use App\Shared\Enums\ValorizacionCompra\EstadoValorizacionCompra;
+use App\Shared\Enums\ValorizacionVenta\EstadoValorizacionVenta;
 use Illuminate\Support\Facades\DB;
 
 class ValidacionDistribucionData
@@ -12,13 +14,8 @@ class ValidacionDistribucionData
      * JOIN al PROVEEDOR PRINCIPAL de una recepción.
      *
      * `proveedor_recepcion` es 1:N (una fila por proveedor de la carga), así que
-     * un JOIN directo a esa tabla MULTIPLICARÍA las filas de la consulta (y con
-     * ellas los kilos de las particiones). Esta derived table colapsa a UNA fila
-     * por recepción — el primer proveedor registrado (`pr.id` ASC) — por lo que
-     * el JOIN es 1:1 y NO altera ningún agregado.
-     *
-     * @param  string  $aliasRecepcion  Alias de `recepcion_unidad` en la consulta.
-     * @param  string  $aliasSalida  Alias de la derived table en el SELECT.
+     * un JOIN directo a esa tabla MULTIPLICARÍA las filas de la consulta. Esta
+     * derived table colapsa a UNA fila por recepción (`pr.id` ASC).
      */
     private static function join_proveedor_principal(string $aliasRecepcion, string $aliasSalida = 'prp'): string
     {
@@ -37,13 +34,193 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Listar todos los lotes pendientes de partición.
-     * El campo "excedente" (peso_neto - capacidad) es informativo: no bloquea el flujo.
+     * Subconsulta 1:1 para obtener la primera guía activa enlazada al lote o partición.
+     */
+    private static function join_guia_lote(string $aliasLote, string $aliasSalida = 'gui'): string
+    {
+        return '
+        LEFT JOIN (
+            SELECT x.id_lote_mineral, x.id_concesion, x.id_proveedor_emisor, x.guia_remitente, x.guia_transportista, x.sin_guia_transportista
+            FROM (
+                SELECT ltg1.id_lote_mineral,
+                       g1.id_concesion,
+                       g1.id_proveedor_emisor,
+                       g1.guia_remitente,
+                       g1.guia_transportista,
+                       g1.sin_guia_transportista,
+                       ROW_NUMBER() OVER (PARTITION BY ltg1.id_lote_mineral ORDER BY g1.id ASC) AS rn
+                FROM lote_guia ltg1
+                INNER JOIN guia g1 ON g1.id = ltg1.id_guia
+                WHERE (g1.estado IS NULL OR g1.estado <> "Eliminado")
+                  AND ltg1.id_lote_mineral IS NOT NULL
+            ) x
+            WHERE x.rn = 1
+        ) '.$aliasSalida.' ON '.$aliasSalida.'.id_lote_mineral = '.$aliasLote.'.id
+        ';
+    }
+
+    /**
+     * Subconsulta 1:1 para obtener la primera guía activa enlazada a una partición.
+     */
+    private static function join_guia_particion(string $aliasParticion, string $aliasSalida = 'gui_p'): string
+    {
+        return '
+        LEFT JOIN (
+            SELECT x.id_particion_lote_mineral, x.id_concesion, x.id_proveedor_emisor, x.guia_remitente, x.guia_transportista, x.sin_guia_transportista
+            FROM (
+                SELECT ltg1.id_particion_lote_mineral,
+                       g1.id_concesion,
+                       g1.id_proveedor_emisor,
+                       g1.guia_remitente,
+                       g1.guia_transportista,
+                       g1.sin_guia_transportista,
+                       ROW_NUMBER() OVER (PARTITION BY ltg1.id_particion_lote_mineral ORDER BY g1.id ASC) AS rn
+                FROM lote_guia ltg1
+                INNER JOIN guia g1 ON g1.id = ltg1.id_guia
+                WHERE (g1.estado IS NULL OR g1.estado <> "Eliminado")
+                  AND ltg1.id_particion_lote_mineral IS NOT NULL
+            ) x
+            WHERE x.rn = 1
+        ) '.$aliasSalida.' ON '.$aliasSalida.'.id_particion_lote_mineral = '.$aliasParticion.'.id
+        ';
+    }
+
+    /**
+     * Listar todos los lotes pendientes de partición/validación.
      *
      * @param  array{id_sucursal?: int|null, fecha_inicio?: string|null, fecha_fin?: string|null}  $filtros
      * @return array<int, object>
      */
     public static function get_lotes_pendientes(array $filtros): array
+    {
+        $estadoPropuesta = EstadoValorizacionCompra::Propuesta->value;
+        $estadoAprobado = EstadoValorizacionCompra::Aprobado->value;
+
+        $params = [
+            'vc_propuesta' => $estadoPropuesta,
+            'vc_aprobado' => $estadoAprobado,
+        ];
+
+        $condicionSucursalA = '';
+        $condicionSucursalLp = '';
+        if (! empty($filtros['id_sucursal'])) {
+            $condicionSucursalA = ' AND ru.id_sucursal = :id_sucursal_a';
+            $condicionSucursalLp = ' AND ru2.id_sucursal = :id_sucursal_lp';
+            $params['id_sucursal_a'] = (int) $filtros['id_sucursal'];
+            $params['id_sucursal_lp'] = (int) $filtros['id_sucursal'];
+        }
+
+        $sql = '
+            SELECT
+                lm.id AS id_lote_mineral,
+                lm.correlativo AS lote_correlativo,
+                lm.peso_neto AS lote_peso_neto,
+                COALESCE(
+                    lm.peso_final,
+                    (SELECT SUM(p.peso_final) FROM particion_lote_mineral p
+                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
+                ) AS lote_peso_final,
+                COALESCE(
+                    lm.peso_inicial,
+                    (SELECT SUM(p.peso_inicial) FROM particion_lote_mineral p
+                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
+                ) AS lote_peso_inicial,
+                COALESCE(
+                    lm.fecha_hora_peso_inicial,
+                    (SELECT MIN(p.fecha_hora_peso_inicial) FROM particion_lote_mineral p
+                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
+                ) AS lote_fecha_peso_inicial,
+                COALESCE(
+                    lm.fecha_hora_peso_final,
+                    (SELECT MAX(p.fecha_hora_peso_final) FROM particion_lote_mineral p
+                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
+                ) AS lote_fecha_peso_final,
+                lm.tiene_particion,
+                lm.esta_validado AS lote_esta_validado,
+                lm.id_empleado_valida AS lote_id_empleado_valida,
+                lm.fecha_hora_validacion AS lote_fecha_hora_validacion,
+                lm.esta_valorizado,
+                EXISTS (
+                    SELECT 1
+                    FROM valorizacion_compramineral_detalle vcd
+                    INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                    WHERE vcd.id_lote_mineral = lm.id
+                      AND vc.estado IN (:vc_propuesta, :vc_aprobado)
+                ) AS tiene_valorizacion_viva,
+                lm.id_proveedor_minero,
+                prov.razon_social AS proveedor_razon_social,
+                lm.id_punto_origen,
+                po.direccion AS punto_origen_direccion,
+                lm.tipo_producto,
+                lm.tipo_mineral,
+                lm.numero_contacto,
+                lm.observaciones,
+                lm.fecha_muestreo,
+                lm.id_ticket_balanza,
+                ru.id AS id_recepcion_unidad,
+                ru.id_empresa_transporte,
+                et.razon_social AS empresa_transporte_nombre,
+                ru.id_conductor,
+                CONCAT(COALESCE(cond.apellido, ""), " ", COALESCE(cond.nombre, "")) AS conductor_nombre,
+                ru.id_vehiculo_carreta,
+                vc_veh.placa AS vehiculo_carreta_placa,
+                ru.fecha_hora_ingreso,
+                v.id AS id_vehiculo,
+                v.placa AS vehiculo_placa,
+                v.capacidad AS vehiculo_capacidad,
+                (lm.peso_neto - v.capacidad) AS excedente,
+                tb.correlativo AS ticket_correlativo,
+                tb.numero_correlativo AS ticket_numero_correlativo,
+                lm.created_at AS lote_fecha_creacion
+            FROM lote_mineral lm
+            LEFT JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
+            LEFT JOIN vehiculo v          ON v.id = ru.id_vehiculo
+            LEFT JOIN vehiculo vc_veh     ON vc_veh.id = ru.id_vehiculo_carreta
+            LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
+            LEFT JOIN conductor cond      ON cond.id = ru.id_conductor
+            LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
+            LEFT JOIN punto_guia po       ON po.id = lm.id_punto_origen
+            LEFT JOIN ticket_balanza tb   ON tb.id = lm.id_ticket_balanza
+            WHERE (lm.estado IS NULL OR lm.estado != "Eliminado")
+              AND lm.peso_neto > 0
+              AND (
+                  (lm.id_recepcion_unidad IS NOT NULL
+                     '.$condicionSucursalA.'
+                     AND ru.estado_pesaje = "Pesado")
+                  OR
+                  (lm.particionado_desde_balanza = 1
+                     AND lm.particion_finalizada = 1
+                     AND lm.id_recepcion_unidad IS NULL
+                     AND EXISTS (
+                         SELECT 1
+                         FROM particion_lote_mineral p
+                         INNER JOIN recepcion_unidad ru2 ON ru2.id = p.id_recepcion_unidad
+                         WHERE p.id_lote_mineral = lm.id
+                           '.$condicionSucursalLp.'
+                     ))
+              )
+        ';
+
+        if (! empty($filtros['fecha_inicio'])) {
+            $sql .= ' AND DATE(lm.created_at) >= :fecha_inicio';
+            $params['fecha_inicio'] = $filtros['fecha_inicio'];
+        }
+        if (! empty($filtros['fecha_fin'])) {
+            $sql .= ' AND DATE(lm.created_at) <= :fecha_fin';
+            $params['fecha_fin'] = $filtros['fecha_fin'];
+        }
+
+        $sql .= ' ORDER BY lm.created_at DESC LIMIT 200';
+
+        $rows = DB::select($sql, $params);
+
+        return array_map([self::class, 'map_lote_resumen'], $rows);
+    }
+
+    /**
+     * Obtener el detalle completo de un lote mineral (con estado de valorización y unidad).
+     */
+    public static function get_lote_detalle(int $idLote): ?object
     {
         $sql = '
             SELECT
@@ -74,81 +251,96 @@ class ValidacionDistribucionData
                 lm.esta_validado AS lote_esta_validado,
                 lm.id_empleado_valida AS lote_id_empleado_valida,
                 lm.fecha_hora_validacion AS lote_fecha_hora_validacion,
+                lm.esta_valorizado,
+                EXISTS (
+                    SELECT 1
+                    FROM valorizacion_compramineral_detalle vcd
+                    INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                    WHERE vcd.id_lote_mineral = lm.id
+                      AND vc.estado IN (:vc_propuesta, :vc_aprobado)
+                ) AS tiene_valorizacion_viva,
+                lm.id_proveedor_minero,
+                prov.razon_social AS proveedor_razon_social,
+                lm.id_punto_origen,
+                po.direccion AS punto_origen_direccion,
+                lm.tipo_producto,
+                lm.tipo_mineral,
+                lm.numero_contacto,
+                lm.observaciones,
+                lm.fecha_muestreo,
+                lm.id_ticket_balanza,
                 ru.id AS id_recepcion_unidad,
+                ru.id_empresa_transporte,
+                et.razon_social AS empresa_transporte_nombre,
+                ru.id_conductor,
+                CONCAT(COALESCE(cond.apellido, ""), " ", COALESCE(cond.nombre, "")) AS conductor_nombre,
+                ru.id_vehiculo_carreta,
+                vc_veh.placa AS vehiculo_carreta_placa,
+                ru.fecha_hora_ingreso,
                 v.id AS id_vehiculo,
                 v.placa AS vehiculo_placa,
                 v.capacidad AS vehiculo_capacidad,
                 (lm.peso_neto - v.capacidad) AS excedente,
                 tb.correlativo AS ticket_correlativo,
+                tb.numero_correlativo AS ticket_numero_correlativo,
                 lm.created_at AS lote_fecha_creacion
             FROM lote_mineral lm
-            -- LEFT JOIN porque el lote padre particionado tiene id_recepcion_unidad = NULL.
             LEFT JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
             LEFT JOIN vehiculo v          ON v.id = ru.id_vehiculo
+            LEFT JOIN vehiculo vc_veh     ON vc_veh.id = ru.id_vehiculo_carreta
+            LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
+            LEFT JOIN conductor cond      ON cond.id = ru.id_conductor
+            LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
+            LEFT JOIN punto_guia po       ON po.id = lm.id_punto_origen
             LEFT JOIN ticket_balanza tb   ON tb.id = lm.id_ticket_balanza
-            WHERE (lm.estado IS NULL OR lm.estado != "Eliminado")
-              AND lm.peso_neto > 0
-              AND (
-                  -- (1) Lote regular pesado asignado a una unidad de la sucursal.
-                  (lm.id_recepcion_unidad IS NOT NULL
-                     AND ru.id_sucursal = :id_sucursal_a
-                     AND ru.estado_pesaje = "Pesado")
-                  OR
-                  -- (2) Lote padre particionado y finalizado. No tiene unidad
-                  -- asignada, pero sus particiones hijas están en unidades de la
-                  -- sucursal. La auto-validación al finalizar marca
-                  -- `esta_validado = 1` en `lote_mineral` y `particion_lote_mineral`,
-                  -- así que aparecen en el listado como ya validados.
-                  (lm.particionado_desde_balanza = 1
-                     AND lm.particion_finalizada = 1
-                     AND lm.id_recepcion_unidad IS NULL
-                     AND EXISTS (
-                         SELECT 1
-                         FROM particion_lote_mineral p
-                         INNER JOIN recepcion_unidad ru2 ON ru2.id = p.id_recepcion_unidad
-                         WHERE p.id_lote_mineral = lm.id
-                           AND ru2.id_sucursal = :id_sucursal_lp
-                     ))
-              )
+            WHERE lm.id = :id_lote
+              AND (lm.estado IS NULL OR lm.estado != "Eliminado")
+            LIMIT 1
         ';
 
-        $params = [];
+        $row = DB::selectOne($sql, [
+            'id_lote' => $idLote,
+            'vc_propuesta' => EstadoValorizacionCompra::Propuesta->value,
+            'vc_aprobado' => EstadoValorizacionCompra::Aprobado->value,
+        ]);
 
-        if (! empty($filtros['id_sucursal'])) {
-            $params['id_sucursal_a'] = (int) $filtros['id_sucursal'];
-            $params['id_sucursal_lp'] = (int) $filtros['id_sucursal'];
-        }
-        if (! empty($filtros['fecha_inicio'])) {
-            $sql .= ' AND DATE(lm.created_at) >= :fecha_inicio';
-            $params['fecha_inicio'] = $filtros['fecha_inicio'];
-        }
-        if (! empty($filtros['fecha_fin'])) {
-            $sql .= ' AND DATE(lm.created_at) <= :fecha_fin';
-            $params['fecha_fin'] = $filtros['fecha_fin'];
-        }
+        return $row ? self::map_lote_resumen($row) : null;
+    }
 
-        $sql .= ' ORDER BY lm.created_at DESC LIMIT 200';
+    /**
+     * Normaliza los tipos de una fila de lote_mineral en listado/detalle.
+     */
+    private static function map_lote_resumen(object $r): object
+    {
+        $r->id_lote_mineral = (int) $r->id_lote_mineral;
+        $r->lote_peso_neto = $r->lote_peso_neto !== null ? (float) $r->lote_peso_neto : null;
+        $r->lote_peso_final = $r->lote_peso_final !== null ? (float) $r->lote_peso_final : null;
+        $r->lote_peso_inicial = $r->lote_peso_inicial !== null ? (float) $r->lote_peso_inicial : null;
+        $r->tiene_particion = (bool) $r->tiene_particion;
+        $r->lote_esta_validado = (bool) ($r->lote_esta_validado ?? 0);
+        $r->lote_id_empleado_valida = $r->lote_id_empleado_valida !== null ? (int) $r->lote_id_empleado_valida : null;
+        $r->lote_fecha_hora_validacion = $r->lote_fecha_hora_validacion !== null
+            ? (string) $r->lote_fecha_hora_validacion
+            : null;
+        $r->esta_valorizado = (bool) ($r->esta_valorizado ?? 0);
+        $r->tiene_valorizacion_viva = (bool) ($r->tiene_valorizacion_viva ?? 0);
+        $r->id_proveedor_minero = $r->id_proveedor_minero !== null ? (int) $r->id_proveedor_minero : null;
+        $r->id_punto_origen = $r->id_punto_origen !== null ? (int) $r->id_punto_origen : null;
+        $r->punto_origen_direccion = $r->punto_origen_direccion !== null ? (string) $r->punto_origen_direccion : null;
+        $r->fecha_muestreo = $r->fecha_muestreo !== null ? (string) $r->fecha_muestreo : null;
+        $r->id_ticket_balanza = $r->id_ticket_balanza !== null ? (int) $r->id_ticket_balanza : null;
+        $r->ticket_correlativo = $r->ticket_correlativo !== null ? (string) $r->ticket_correlativo : null;
+        $r->ticket_numero_correlativo = $r->ticket_numero_correlativo !== null ? (int) $r->ticket_numero_correlativo : null;
+        $r->id_recepcion_unidad = $r->id_recepcion_unidad !== null ? (int) $r->id_recepcion_unidad : null;
+        $r->id_empresa_transporte = $r->id_empresa_transporte !== null ? (int) $r->id_empresa_transporte : null;
+        $r->id_conductor = $r->id_conductor !== null ? (int) $r->id_conductor : null;
+        $r->conductor_nombre = isset($r->conductor_nombre) ? (trim((string) $r->conductor_nombre) ?: null) : null;
+        $r->id_vehiculo_carreta = $r->id_vehiculo_carreta !== null ? (int) $r->id_vehiculo_carreta : null;
+        $r->id_vehiculo = $r->id_vehiculo !== null ? (int) $r->id_vehiculo : null;
+        $r->vehiculo_capacidad = $r->vehiculo_capacidad !== null ? (float) $r->vehiculo_capacidad : null;
+        $r->excedente = $r->excedente !== null ? (float) $r->excedente : null;
 
-        $rows = DB::select($sql, $params);
-
-        return array_map(function ($r) {
-            $r->id_lote_mineral = (int) $r->id_lote_mineral;
-            $r->lote_peso_neto = $r->lote_peso_neto !== null ? (float) $r->lote_peso_neto : null;
-            $r->lote_peso_final = $r->lote_peso_final !== null ? (float) $r->lote_peso_final : null;
-            $r->lote_peso_inicial = $r->lote_peso_inicial !== null ? (float) $r->lote_peso_inicial : null;
-            $r->tiene_particion = (bool) $r->tiene_particion;
-            $r->lote_esta_validado = (bool) ($r->lote_esta_validado ?? 0);
-            $r->lote_id_empleado_valida = $r->lote_id_empleado_valida !== null ? (int) $r->lote_id_empleado_valida : null;
-            $r->lote_fecha_hora_validacion = $r->lote_fecha_hora_validacion !== null
-                ? (string) $r->lote_fecha_hora_validacion
-                : null;
-            $r->id_recepcion_unidad = $r->id_recepcion_unidad !== null ? (int) $r->id_recepcion_unidad : null;
-            $r->id_vehiculo = $r->id_vehiculo !== null ? (int) $r->id_vehiculo : null;
-            $r->vehiculo_capacidad = $r->vehiculo_capacidad !== null ? (float) $r->vehiculo_capacidad : null;
-            $r->excedente = $r->excedente !== null ? (float) $r->excedente : null;
-
-            return $r;
-        }, $rows);
+        return $r;
     }
 
     /**
@@ -181,10 +373,514 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Trae una sola particion con todos los joins necesarios
-     * (ticket_balanza, recepcion_unidad, vehiculo). Pensado para devolver
-     * al cliente despues de operaciones que pueden asignar ticket
-     * (validar_particion, validar_lote, validar_lotes) sin un segundo fetch.
+     * Obtener una fila cruda de `lote_mineral`.
+     */
+    public static function get_lote_raw(int $idLote): ?object
+    {
+        return DB::table('lote_mineral')->where('id', $idLote)->first();
+    }
+
+    /**
+     * Obtener una fila cruda de `lote_mineral` con bloqueo pesimista (`FOR UPDATE`).
+     */
+    public static function get_lote_for_update(int $idLote): ?object
+    {
+        return DB::table('lote_mineral')->where('id', $idLote)->lockForUpdate()->first();
+    }
+
+    /**
+     * Obtener una fila cruda de `particion_lote_mineral` con bloqueo pesimista (`FOR UPDATE`).
+     */
+    public static function get_particion_for_update(int $idParticion): ?object
+    {
+        return DB::table('particion_lote_mineral')->where('id', $idParticion)->lockForUpdate()->first();
+    }
+
+    /**
+     * Obtener una fila cruda de `ticket_balanza` con bloqueo pesimista (`FOR UPDATE`).
+     */
+    public static function get_ticket_for_update(int $idTicket): ?object
+    {
+        return DB::table('ticket_balanza')->where('id', $idTicket)->lockForUpdate()->first();
+    }
+
+    /**
+     * Obtener una fila cruda de `recepcion_unidad`.
+     */
+    public static function get_recepcion_raw(int $idRecepcion): ?object
+    {
+        return DB::table('recepcion_unidad')->where('id', $idRecepcion)->first();
+    }
+
+    /**
+     * Obtener una fila cruda de `recepcion_unidad` con bloqueo pesimista.
+     */
+    public static function get_recepcion_for_update(int $idRecepcion): ?object
+    {
+        return DB::table('recepcion_unidad')->where('id', $idRecepcion)->lockForUpdate()->first();
+    }
+
+    /**
+     * Obtener `id_empleado_recepcion` de una unidad de recepción.
+     */
+    public static function get_empleado_recepcion(int $idRecepcion): ?int
+    {
+        $val = DB::table('recepcion_unidad')
+            ->where('id', $idRecepcion)
+            ->value('id_empleado_recepcion');
+
+        return $val !== null ? (int) $val : null;
+    }
+
+    /**
+     * Proveedor principal de una recepción (el primero de `proveedor_recepcion`).
+     */
+    public static function get_proveedor_principal_recepcion(?int $idRecepcion): ?int
+    {
+        if ($idRecepcion === null || $idRecepcion <= 0) {
+            return null;
+        }
+
+        $id = DB::table('proveedor_recepcion')
+            ->where('id_recepcion_unidad', $idRecepcion)
+            ->orderBy('id')
+            ->value('id_proveedor_minero');
+
+        return $id !== null ? (int) $id : null;
+    }
+
+    /**
+     * Reemplazar el proveedor principal en `proveedor_recepcion`.
+     */
+    public static function registrar_proveedor_recepcion(int $idRecepcion, ?int $idProveedor): void
+    {
+        DB::table('proveedor_recepcion')
+            ->where('id_recepcion_unidad', $idRecepcion)
+            ->delete();
+
+        if ($idProveedor === null || $idProveedor <= 0) {
+            return;
+        }
+
+        DB::table('proveedor_recepcion')->insert([
+            'id_recepcion_unidad' => $idRecepcion,
+            'id_proveedor_minero' => $idProveedor,
+        ]);
+    }
+
+    /**
+     * Insertar una recepción de unidad y retornar su ID.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public static function insert_recepcion_unidad(array $values): int
+    {
+        return (int) DB::table('recepcion_unidad')->insertGetId($values);
+    }
+
+    /**
+     * Insertar un ticket de balanza y retornar su ID.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public static function insert_ticket_balanza(array $values): int
+    {
+        return (int) DB::table('ticket_balanza')->insertGetId($values);
+    }
+
+    /**
+     * Obtener el correlativo de un ticket de balanza.
+     */
+    public static function get_ticket_correlativo(int $idTicket): ?string
+    {
+        $correlativo = DB::table('ticket_balanza')
+            ->where('id', $idTicket)
+            ->value('correlativo');
+
+        return $correlativo !== null ? (string) $correlativo : null;
+    }
+
+    /**
+     * Insertar una partición de lote mineral y retornar su ID.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public static function insert_particion(array $values): int
+    {
+        return (int) DB::table('particion_lote_mineral')->insertGetId($values);
+    }
+
+    /**
+     * Actualizar campos de `lote_mineral`.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public static function update_lote_fields(int $idLote, array $values): void
+    {
+        DB::table('lote_mineral')->where('id', $idLote)->update($values);
+    }
+
+    /**
+     * Actualizar campos de `recepcion_unidad`.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public static function update_recepcion_fields(int $idRecepcion, array $values): void
+    {
+        DB::table('recepcion_unidad')->where('id', $idRecepcion)->update($values);
+    }
+
+    /**
+     * Actualizar campos de `particion_lote_mineral`.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public static function update_particion_fields(int $idParticion, array $values): void
+    {
+        DB::table('particion_lote_mineral')->where('id', $idParticion)->update($values);
+    }
+
+    /**
+     * Obtener particiones activas de un lote para rebalanceo.
+     *
+     * @return array<int, object>
+     */
+    public static function get_particiones_activas_para_rebalanceo(int $idLote): array
+    {
+        return DB::table('particion_lote_mineral')
+            ->select(['id', 'peso_neto', 'peso_final', 'es_bloqueado'])
+            ->where('id_lote_mineral', $idLote)
+            ->where('estado', EstadoBase::Activo->value)
+            ->get()
+            ->all();
+    }
+
+    /**
+     * Obtener IDs de particiones sin ticket dentro de un conjunto dado.
+     *
+     * @param  array<int, int>  $idParticiones
+     * @return array<int, int>
+     */
+    public static function get_ids_particiones_sin_ticket(array $idParticiones): array
+    {
+        if (empty($idParticiones)) {
+            return [];
+        }
+
+        return array_map(
+            'intval',
+            DB::table('particion_lote_mineral')
+                ->whereIn('id', $idParticiones)
+                ->whereNull('id_ticket_balanza')
+                ->pluck('id')
+                ->all()
+        );
+    }
+
+    /**
+     * Marcar varias particiones como validadas (y bloqueadas si la columna existe).
+     *
+     * @param  array<int, int>  $idParticiones
+     */
+    public static function marcar_particiones_validadas(array $idParticiones, int $idEmpleado, string $now): void
+    {
+        if (empty($idParticiones)) {
+            return;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($idParticiones), '?'));
+        $hasBloqueado = self::has_column_es_bloqueado();
+        $bloqueadoClause = $hasBloqueado ? ', es_bloqueado = 1' : '';
+        $bloqueadoWhere = $hasBloqueado ? ' AND (es_bloqueado = 0 OR es_bloqueado IS NULL)' : '';
+
+        DB::statement(
+            "UPDATE particion_lote_mineral
+             SET esta_validado = 1, id_empleado_valida = ?, fecha_hora_validacion = ?{$bloqueadoClause}
+             WHERE id IN ({$placeholders}){$bloqueadoWhere}",
+            array_merge([$idEmpleado, $now], $idParticiones)
+        );
+    }
+
+    /**
+     * Anexar una entrada de auditoría `RES_CambiosLog` a `lote_mineral.log_cambios`.
+     *
+     * @param  array<string, mixed>  $logEntry
+     */
+    public static function append_lote_log_cambios(int $idLote, array $logEntry): void
+    {
+        $raw = DB::table('lote_mineral')->where('id', $idLote)->value('log_cambios');
+        $logs = [];
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $logs = $decoded;
+            }
+        } elseif (is_array($raw)) {
+            $logs = $raw;
+        }
+
+        $logs[] = $logEntry;
+
+        DB::table('lote_mineral')->where('id', $idLote)->update([
+            'log_cambios' => json_encode($logs, JSON_UNESCAPED_UNICODE),
+        ]);
+    }
+
+    /**
+     * Verificar si un lote tiene valorización viva (`Propuesta` o `Aprobado`)
+     * en `valorizacion_compramineral_detalle.id_lote_mineral`.
+     */
+    public static function get_valorizacion_viva_por_lote(int $idLote): ?object
+    {
+        $row = DB::selectOne(
+            'SELECT vc.id, vc.correlativo, vc.estado, vcd.elemento_quimico
+               FROM valorizacion_compramineral_detalle vcd
+               INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+              WHERE vcd.id_lote_mineral = :id_lote
+                AND vc.estado IN (:estado_propuesta, :estado_aprobado)
+              ORDER BY vc.id DESC
+              LIMIT 1',
+            [
+                'id_lote' => $idLote,
+                'estado_propuesta' => EstadoValorizacionCompra::Propuesta->value,
+                'estado_aprobado' => EstadoValorizacionCompra::Aprobado->value,
+            ]
+        );
+
+        return $row ?: null;
+    }
+
+    /**
+     * Obtener tickets del mismo prefijo en un rango numérico con `FOR UPDATE`.
+     * Filtra estrictamente en PHP para evitar colisiones con LIKE.
+     *
+     * @return array<int, object>
+     */
+    public static function get_tickets_por_prefijo_y_rango_for_update(string $prefijo, int $minNum, int $maxNum): array
+    {
+        $escapedPrefix = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $prefijo);
+        $likePattern = $escapedPrefix.'-%';
+
+        $rows = DB::select(
+            'SELECT id, correlativo, numero_correlativo
+               FROM ticket_balanza
+              WHERE correlativo LIKE :like_prefijo ESCAPE "\\\\"
+                AND numero_correlativo BETWEEN :min_num AND :max_num
+              ORDER BY numero_correlativo ASC, id ASC
+              FOR UPDATE',
+            [
+                'like_prefijo' => $likePattern,
+                'min_num' => $minNum,
+                'max_num' => $maxNum,
+            ]
+        );
+
+        return array_values(array_filter($rows, function (object $row) use ($prefijo): bool {
+            $corr = (string) ($row->correlativo ?? '');
+            $pos = strrpos($corr, '-');
+            if ($pos === false) {
+                return false;
+            }
+            $rowPrefix = substr($corr, 0, $pos);
+            $rowSuffix = substr($corr, $pos + 1);
+
+            return $rowPrefix === $prefijo && ctype_digit($rowSuffix);
+        }));
+    }
+
+    /**
+     * Verificar qué tickets están bloqueados por valorización de compra o venta.
+     *
+     * @param  array<int, int>  $ticketIds
+     * @return array<int, array{id_ticket_balanza: int, ticket_correlativo: string, tipo: string, codigo: string, motivo: string}>
+     */
+    public static function get_bloqueos_tickets(array $ticketIds): array
+    {
+        $ticketIds = array_values(array_unique(array_filter(array_map('intval', $ticketIds), fn ($id) => $id > 0)));
+        if (empty($ticketIds)) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ticketIds), '?'));
+        $vcPropuesta = EstadoValorizacionCompra::Propuesta->value;
+        $vcAprobado = EstadoValorizacionCompra::Aprobado->value;
+        $vvAnulado = EstadoValorizacionVenta::Anulado->value;
+
+        $bloqueos = [];
+
+        // 1) Lotes directos (`lote_mineral.id_ticket_balanza`).
+        $lotesDirectos = DB::select(
+            "SELECT
+                tb.id AS id_ticket_balanza,
+                tb.correlativo AS ticket_correlativo,
+                lm.id AS id_lote_mineral,
+                lm.correlativo AS codigo,
+                lm.esta_valorizado,
+                (
+                    SELECT CONCAT(COALESCE(vc.correlativo, CONCAT('#', vc.id)), ' (', vc.estado, ')')
+                    FROM valorizacion_compramineral_detalle vcd
+                    INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                    WHERE vcd.id_lote_mineral = lm.id
+                      AND vc.estado IN (?, ?)
+                    ORDER BY vc.id DESC
+                    LIMIT 1
+                ) AS valorizacion_viva
+             FROM ticket_balanza tb
+             INNER JOIN lote_mineral lm ON lm.id_ticket_balanza = tb.id
+             WHERE tb.id IN ({$placeholders})
+               AND (lm.estado IS NULL OR lm.estado != 'Eliminado')
+               AND (
+                   lm.esta_valorizado = 1
+                   OR EXISTS (
+                       SELECT 1
+                       FROM valorizacion_compramineral_detalle vcd
+                       INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                       WHERE vcd.id_lote_mineral = lm.id
+                         AND vc.estado IN (?, ?)
+                   )
+               )",
+            array_merge([$vcPropuesta, $vcAprobado], $ticketIds, [$vcPropuesta, $vcAprobado])
+        );
+
+        foreach ($lotesDirectos as $row) {
+            $motivo = $row->valorizacion_viva
+                ? 'En valorización de compra '.$row->valorizacion_viva
+                : 'Lote ya valorizado';
+            $bloqueos[] = [
+                'id_ticket_balanza' => (int) $row->id_ticket_balanza,
+                'ticket_correlativo' => (string) $row->ticket_correlativo,
+                'tipo' => 'Lote',
+                'codigo' => (string) ($row->codigo ?? ('#'.$row->id_lote_mineral)),
+                'motivo' => $motivo,
+            ];
+        }
+
+        // 2) Particiones (`particion_lote_mineral.id_ticket_balanza`).
+        $particiones = DB::select(
+            "SELECT
+                tb.id AS id_ticket_balanza,
+                tb.correlativo AS ticket_correlativo,
+                plm.id AS id_particion,
+                plm.correlativo AS codigo,
+                lm.esta_valorizado,
+                (
+                    SELECT CONCAT(COALESCE(vc.correlativo, CONCAT('#', vc.id)), ' (', vc.estado, ')')
+                    FROM valorizacion_compramineral_detalle vcd
+                    INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                    WHERE vcd.id_lote_mineral = lm.id
+                      AND vc.estado IN (?, ?)
+                    ORDER BY vc.id DESC
+                    LIMIT 1
+                ) AS valorizacion_viva
+             FROM ticket_balanza tb
+             INNER JOIN particion_lote_mineral plm ON plm.id_ticket_balanza = tb.id
+             INNER JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
+             WHERE tb.id IN ({$placeholders})
+               AND (plm.estado IS NULL OR plm.estado != 'Eliminado')
+               AND (
+                   lm.esta_valorizado = 1
+                   OR EXISTS (
+                       SELECT 1
+                       FROM valorizacion_compramineral_detalle vcd
+                       INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                       WHERE vcd.id_lote_mineral = lm.id
+                         AND vc.estado IN (?, ?)
+                   )
+               )",
+            array_merge([$vcPropuesta, $vcAprobado], $ticketIds, [$vcPropuesta, $vcAprobado])
+        );
+
+        foreach ($particiones as $row) {
+            $motivo = $row->valorizacion_viva
+                ? 'Lote padre en valorización de compra '.$row->valorizacion_viva
+                : 'Lote padre ya valorizado';
+            $bloqueos[] = [
+                'id_ticket_balanza' => (int) $row->id_ticket_balanza,
+                'ticket_correlativo' => (string) $row->ticket_correlativo,
+                'tipo' => 'Partición',
+                'codigo' => (string) ($row->codigo ?? ('#'.$row->id_particion)),
+                'motivo' => $motivo,
+            ];
+        }
+
+        // 3) Despachos (`distribucion_detalle.id_ticket_balanza`).
+        $despachos = DB::select(
+            "SELECT
+                tb.id AS id_ticket_balanza,
+                tb.correlativo AS ticket_correlativo,
+                dd.id AS id_despacho_detalle,
+                COALESCE(dd.codigo_preliminar, d.correlativo, CONCAT('DD-', dd.id)) AS codigo,
+                dd.esta_valorizado_oro,
+                dd.esta_valorizado_plata,
+                (
+                    SELECT CONCAT(COALESCE(vv.correlativo, CONCAT('#', vv.id)), ' (', vv.estado, ')')
+                    FROM valorizacion_venta_detalle vvd
+                    INNER JOIN valorizacion_venta vv ON vv.id = vvd.id_valorizacion_venta
+                    WHERE vvd.id_despacho_detalle = dd.id
+                      AND (vv.estado IS NULL OR vv.estado <> ?)
+                    ORDER BY vv.id DESC
+                    LIMIT 1
+                ) AS valorizacion_venta_viva
+             FROM ticket_balanza tb
+             INNER JOIN distribucion_detalle ddt ON ddt.id_ticket_balanza = tb.id
+             INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
+             LEFT JOIN despacho d ON d.id = dd.id_despacho
+             WHERE tb.id IN ({$placeholders})
+               AND (
+                   dd.esta_valorizado_oro = 1
+                   OR dd.esta_valorizado_plata = 1
+                   OR EXISTS (
+                       SELECT 1
+                       FROM valorizacion_venta_detalle vvd
+                       INNER JOIN valorizacion_venta vv ON vv.id = vvd.id_valorizacion_venta
+                       WHERE vvd.id_despacho_detalle = dd.id
+                         AND (vv.estado IS NULL OR vv.estado <> ?)
+                   )
+               )",
+            array_merge([$vvAnulado], $ticketIds, [$vvAnulado])
+        );
+
+        foreach ($despachos as $row) {
+            if ($row->valorizacion_venta_viva) {
+                $motivo = 'En valorización de venta '.$row->valorizacion_venta_viva;
+            } else {
+                $elementos = [];
+                if ((bool) $row->esta_valorizado_oro) {
+                    $elementos[] = 'Oro';
+                }
+                if ((bool) $row->esta_valorizado_plata) {
+                    $elementos[] = 'Plata';
+                }
+                $motivo = 'Despacho ya valorizado ('.implode('/', $elementos).')';
+            }
+
+            $bloqueos[] = [
+                'id_ticket_balanza' => (int) $row->id_ticket_balanza,
+                'ticket_correlativo' => (string) $row->ticket_correlativo,
+                'tipo' => 'Despacho',
+                'codigo' => (string) $row->codigo,
+                'motivo' => $motivo,
+            ];
+        }
+
+        return $bloqueos;
+    }
+
+    /**
+     * Actualizar correlativo y numero_correlativo de un ticket_balanza.
+     */
+    public static function actualizar_ticket_correlativo(int $idTicket, string $correlativo, ?int $numeroCorrelativo = null): void
+    {
+        $update = ['correlativo' => $correlativo];
+        if ($numeroCorrelativo !== null) {
+            $update['numero_correlativo'] = $numeroCorrelativo;
+        }
+
+        DB::table('ticket_balanza')->where('id', $idTicket)->update($update);
+    }
+
+    /**
+     * Trae una sola particion con todos los joins necesarios.
      */
     public static function get_particion_hydrated(int $idParticion): ?object
     {
@@ -211,6 +907,18 @@ class ValidacionDistribucionData
                 plm.fecha_hora_validacion,
                 {$bloqueadoExpr},
                 tb.correlativo AS ticket_correlativo,
+                tb.numero_correlativo AS ticket_numero_correlativo,
+                lm.esta_valorizado AS lote_esta_valorizado,
+                EXISTS (
+                    SELECT 1
+                    FROM valorizacion_compramineral_detalle vcd
+                    INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                    WHERE vcd.id_lote_mineral = lm.id
+                      AND vc.estado IN (:vc_propuesta, :vc_aprobado)
+                ) AS lote_tiene_valorizacion_viva,
+                lm.id_punto_origen,
+                po.direccion AS punto_origen_direccion,
+                lm.fecha_muestreo,
                 ru.id_vehiculo,
                 ru.id_vehiculo_carreta,
                 ru.id_conductor,
@@ -229,13 +937,18 @@ class ValidacionDistribucionData
             LEFT JOIN recepcion_unidad ru ON ru.id = plm.id_recepcion_unidad
             ".self::join_proveedor_principal('ru').'
             LEFT JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
+            LEFT JOIN punto_guia po ON po.id = lm.id_punto_origen
             LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
             LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
             WHERE plm.id = :id
             LIMIT 1
         ';
 
-        $row = DB::selectOne($sql, ['id' => $idParticion]);
+        $row = DB::selectOne($sql, [
+            'id' => $idParticion,
+            'vc_propuesta' => EstadoValorizacionCompra::Propuesta->value,
+            'vc_aprobado' => EstadoValorizacionCompra::Aprobado->value,
+        ]);
 
         if (! $row) {
             return null;
@@ -244,6 +957,13 @@ class ValidacionDistribucionData
         $row->id = (int) $row->id;
         $row->id_lote_mineral = (int) $row->id_lote_mineral;
         $row->id_ticket_balanza = $row->id_ticket_balanza !== null ? (int) $row->id_ticket_balanza : null;
+        $row->ticket_correlativo = $row->ticket_correlativo !== null ? (string) $row->ticket_correlativo : null;
+        $row->ticket_numero_correlativo = $row->ticket_numero_correlativo !== null ? (int) $row->ticket_numero_correlativo : null;
+        $row->lote_esta_valorizado = (bool) ($row->lote_esta_valorizado ?? 0);
+        $row->lote_tiene_valorizacion_viva = (bool) ($row->lote_tiene_valorizacion_viva ?? 0);
+        $row->id_punto_origen = $row->id_punto_origen !== null ? (int) $row->id_punto_origen : null;
+        $row->punto_origen_direccion = $row->punto_origen_direccion !== null ? (string) $row->punto_origen_direccion : null;
+        $row->fecha_muestreo = $row->fecha_muestreo !== null ? (string) $row->fecha_muestreo : null;
         $row->id_recepcion_unidad = $row->id_recepcion_unidad !== null ? (int) $row->id_recepcion_unidad : null;
         $row->peso_inicial = (float) ($row->peso_inicial ?? 0);
         $row->peso_final = (float) ($row->peso_final ?? 0);
@@ -266,8 +986,7 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Verifica si la columna `es_bloqueado` existe en la tabla.
-     * Usado para queries defensivas ante migraciones parciales.
+     * Verifica si la columna `es_bloqueado` existe en `particion_lote_mineral`.
      */
     public static function has_column_es_bloqueado(): bool
     {
@@ -283,7 +1002,7 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Listar todas las particiones de un lote, ordenadas por letra/numero.
+     * Listar todas las particiones activas de un lote.
      *
      * @return array<int, object>
      */
@@ -312,6 +1031,18 @@ class ValidacionDistribucionData
                 plm.fecha_hora_validacion,
                 {$bloqueadoExpr},
                 tb.correlativo AS ticket_correlativo,
+                tb.numero_correlativo AS ticket_numero_correlativo,
+                lm.esta_valorizado AS lote_esta_valorizado,
+                EXISTS (
+                    SELECT 1
+                    FROM valorizacion_compramineral_detalle vcd
+                    INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
+                    WHERE vcd.id_lote_mineral = lm.id
+                      AND vc.estado IN (:vc_propuesta, :vc_aprobado)
+                ) AS lote_tiene_valorizacion_viva,
+                lm.id_punto_origen,
+                po.direccion AS punto_origen_direccion,
+                lm.fecha_muestreo,
                 ru.id_vehiculo,
                 ru.id_vehiculo_carreta,
                 ru.id_conductor,
@@ -335,6 +1066,7 @@ class ValidacionDistribucionData
             LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
             LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
             LEFT JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
+            LEFT JOIN punto_guia po ON po.id = lm.id_punto_origen
             LEFT JOIN recepcion_unidad ru_padre ON ru_padre.id = lm.id_recepcion_unidad
             '.self::join_proveedor_principal('ru_padre', 'prp_padre').'
             LEFT JOIN proveedor prov ON prov.id = COALESCE(lm.id_proveedor_minero, prp.id_proveedor_minero, prp_padre.id_proveedor_minero)
@@ -346,12 +1078,21 @@ class ValidacionDistribucionData
         $rows = DB::select($sql, [
             'id_lote' => $idLote,
             'estado_particion_activo' => EstadoBase::Activo->value,
+            'vc_propuesta' => EstadoValorizacionCompra::Propuesta->value,
+            'vc_aprobado' => EstadoValorizacionCompra::Aprobado->value,
         ]);
 
         return array_map(function ($r) {
             $r->id = (int) $r->id;
             $r->id_lote_mineral = (int) $r->id_lote_mineral;
             $r->id_ticket_balanza = $r->id_ticket_balanza !== null ? (int) $r->id_ticket_balanza : null;
+            $r->ticket_correlativo = $r->ticket_correlativo !== null ? (string) $r->ticket_correlativo : null;
+            $r->ticket_numero_correlativo = $r->ticket_numero_correlativo !== null ? (int) $r->ticket_numero_correlativo : null;
+            $r->lote_esta_valorizado = (bool) ($r->lote_esta_valorizado ?? 0);
+            $r->lote_tiene_valorizacion_viva = (bool) ($r->lote_tiene_valorizacion_viva ?? 0);
+            $r->id_punto_origen = $r->id_punto_origen !== null ? (int) $r->id_punto_origen : null;
+            $r->punto_origen_direccion = $r->punto_origen_direccion !== null ? (string) $r->punto_origen_direccion : null;
+            $r->fecha_muestreo = $r->fecha_muestreo !== null ? (string) $r->fecha_muestreo : null;
             $r->id_recepcion_unidad = $r->id_recepcion_unidad !== null ? (int) $r->id_recepcion_unidad : null;
             $r->peso_inicial = (float) ($r->peso_inicial ?? 0);
             $r->peso_final = (float) ($r->peso_final ?? 0);
@@ -376,7 +1117,7 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Suma de peso_neto de particiones de un lote.
+     * Suma de peso_neto de particiones activas de un lote.
      */
     public static function get_suma_peso_neto_particiones(int $idLote): float
     {
@@ -389,7 +1130,7 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Contar particiones existentes de un lote.
+     * Contar particiones activas de un lote.
      */
     public static function count_particiones(int $idLote): int
     {
@@ -400,26 +1141,7 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Devuelve la siguiente letra de particion (A, B, C, ..., Z, AA, AB, ...).
-     */
-    public static function get_siguiente_letra_particion(int $idLote): string
-    {
-        $count = self::count_particiones($idLote);
-
-        $letra = '';
-        $n = $count;
-        $n++;
-        while ($n > 0) {
-            $n--;
-            $letra = chr(65 + ($n % 26)).$letra;
-            $n = intdiv($n, 26);
-        }
-
-        return $letra;
-    }
-
-    /**
-     * Obtener la información completa para el Ticket de Balanza de una partición en formato PDF.
+     * Obtener la información completa para el Ticket de Balanza de una partición.
      */
     public static function get_ticket_balanza_particion(int $idParticion): ?array
     {
@@ -429,44 +1151,50 @@ class ValidacionDistribucionData
             plm.correlativo AS correlativo,
             tb.id AS ticket_numero,
             tb.correlativo AS ticket_correlativo,
+            tb.numero_correlativo AS ticket_numero_correlativo,
             tb.created_at AS fecha_impresion,
-            
+
             vh.placa AS placa,
-            
+
             lot.tipo_producto,
             lot.tipo_mineral,
-            
-            gui.guia_remitente AS guia_remision,
-            
+
+            COALESCE(gui_p.guia_remitente, gui.guia_remitente) AS guia_remision,
+
             pr.ruc AS ruc_proveedor,
             pr.razon_social AS proveedor,
-            
+
             CONCAT(COALESCE(cnd.apellido, ''), ' ', COALESCE(cnd.nombre, '')) AS conductor,
             cnd.numero_licencia AS licencia_conductor,
-            
+
             emp.razon_social AS empresa_transporte,
-            
-            CASE WHEN gui.sin_guia_transportista = 1 OR gui.guia_transportista IS NULL OR gui.guia_transportista = '' THEN NULL ELSE gui.guia_transportista END AS guia_transporte,
-            
+
+            CASE
+                WHEN COALESCE(gui_p.sin_guia_transportista, gui.sin_guia_transportista, 0) = 1
+                  OR COALESCE(gui_p.guia_transportista, gui.guia_transportista) IS NULL
+                  OR COALESCE(gui_p.guia_transportista, gui.guia_transportista) = ''
+                THEN NULL
+                ELSE COALESCE(gui_p.guia_transportista, gui.guia_transportista)
+            END AS guia_transporte,
+
             sc.nombre AS nombre_sucursal,
             sc.direccion AS direccion_sucursal,
             dep_sc.nombre AS departamento_sucursal,
             prv_sc.nombre AS provincia_sucursal,
             dis_sc.nombre AS distrito_sucursal,
-            
+
             cns_origen.nombre          AS nombre_concesion,
             cns_origen.codigo_reinfo   AS codigo_reinfo_concesion,
             dep_cori.nombre            AS departamento_concesion,
             prv_cori.nombre            AS provincia_concesion,
             dis_cori.nombre            AS distrito_concesion,
-            zo.nombre AS zona_origen_nombre,
-            
+            po.direccion               AS punto_origen_direccion,
+            po.direccion               AS zona_origen_nombre,
+
             lot.observaciones AS observaciones,
             NULL AS observacion_peso_inicial,
             NULL AS observacion_peso_final,
 
-            -- Aliases canónicos que consume el PDF del ticket: en RECEPCIÓN el
-            -- BRUTO es la 1ra pesada y la TARA la 2da.
             plm.fecha_hora_peso_inicial                AS fecha_hora_peso_bruto,
             plm.peso_inicial AS peso_bruto,
             plm.fecha_hora_peso_final                  AS fecha_hora_peso_tara,
@@ -480,23 +1208,23 @@ class ValidacionDistribucionData
         FROM particion_lote_mineral plm
         INNER JOIN lote_mineral lot ON lot.id = plm.id_lote_mineral
         LEFT JOIN ticket_balanza tb ON tb.id = plm.id_ticket_balanza
-        LEFT JOIN lote_guia ltg ON ltg.id_lote_mineral = lot.id
-        LEFT JOIN guia_primer_tramo gui ON gui.id = ltg.id_guia_primer_tramo
+        ".self::join_guia_particion('plm', 'gui_p').'
+        '.self::join_guia_lote('lot', 'gui').'
         LEFT JOIN recepcion_unidad rec ON rec.id = plm.id_recepcion_unidad
-        ".self::join_proveedor_principal('rec').'
-        LEFT JOIN vehiculo vh ON vh.id = COALESCE(rec.id_vehiculo, gui.id_vehiculo)
-        LEFT JOIN proveedor pr ON pr.id = COALESCE(lot.id_proveedor_minero, gui.id_proveedor, prp.id_proveedor_minero)
-        LEFT JOIN conductor cnd ON cnd.id = COALESCE(rec.id_conductor, gui.id_conductor)
-        LEFT JOIN empresa_transporte emp ON emp.id = COALESCE(rec.id_empresa_transporte, gui.id_empresa_transporte)
-        LEFT JOIN sucursal sc ON sc.id = COALESCE(rec.id_sucursal, gui.id_sucursal)
+        '.self::join_proveedor_principal('rec').'
+        LEFT JOIN vehiculo vh ON vh.id = rec.id_vehiculo
+        LEFT JOIN proveedor pr ON pr.id = COALESCE(lot.id_proveedor_minero, gui_p.id_proveedor_emisor, gui.id_proveedor_emisor, prp.id_proveedor_minero)
+        LEFT JOIN conductor cnd ON cnd.id = rec.id_conductor
+        LEFT JOIN empresa_transporte emp ON emp.id = rec.id_empresa_transporte
+        LEFT JOIN sucursal sc ON sc.id = rec.id_sucursal
         LEFT JOIN departamento dep_sc ON dep_sc.id = sc.id_departamento
         LEFT JOIN provincia prv_sc ON prv_sc.id = sc.id_provincia
         LEFT JOIN distrito dis_sc ON dis_sc.id = sc.id_distrito
-        LEFT JOIN concesion cns_origen ON cns_origen.id = gui.id_concesion
+        LEFT JOIN concesion cns_origen ON cns_origen.id = COALESCE(gui_p.id_concesion, gui.id_concesion)
         LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
         LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
         LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
-        LEFT JOIN zona_origen zo ON zo.id = lot.id_zona_origen
+        LEFT JOIN punto_guia po ON po.id = lot.id_punto_origen
         LEFT JOIN empleado eml ON eml.id = rec.id_empleado_recepcion
         LEFT JOIN cargo cr ON cr.id = eml.id_cargo
         WHERE plm.id = :id_particion
@@ -508,9 +1236,8 @@ class ValidacionDistribucionData
             $item->peso_bruto = $item->peso_bruto !== null ? (float) $item->peso_bruto : null;
             $item->peso_tara = $item->peso_tara !== null ? (float) $item->peso_tara : null;
             $item->peso_neto = $item->peso_neto !== null ? (float) $item->peso_neto : null;
+            $item->ticket_numero_correlativo = $item->ticket_numero_correlativo !== null ? (int) $item->ticket_numero_correlativo : null;
 
-            // Ticket de RECEPCIÓN: la guía es la del primer tramo donde se
-            // registró la partición (o su lote padre).
             GuiasData::aplicar_guia_recepcion(
                 $item,
                 (int) $item->id_lote,
@@ -525,48 +1252,7 @@ class ValidacionDistribucionData
 
     /**
      * Trae, en una sola query, las particiones activas + datos de recepcion + lote
-     * para evaluar reglas de validacion sobre uno o varios lotes.
-     *
-     * Devuelve un array indexado por id_lote_mineral con la estructura:
-     *   [
-     *     id_lote_mineral => [
-     *       'lote_correlativo' => string,
-     *       'peso_neto_lote' => float,
-     *       'suma_pesos_netos' => float,
-     *       'diferencia_suma' => float,
-     *       'cumple_suma' => bool,
-     *       'particiones' => [
-     *         id_particion => [
-     *           'id' => int,
-     *           'particion' => string,
-     *           'estado' => string,
-     *           'cumple_pesos' => bool,
-     *           'cumple_fechas' => bool,
-     *           'cumple_recepcion' => bool,
-     *           'cumple' => bool,
-     *           'campos_faltantes' => string[],
-     *         ],
-     *       ],
-     *       'lote_cumple' => bool,
-     *     ],
-     *   ]
-     *
-     * Reglas por particion:
-     * - cumple_pesos: peso_inicial > 0, peso_final > 0, peso_neto > 0.
-     * - cumple_fechas: fecha_hora_peso_inicial y fecha_hora_peso_final no nulos.
-     * - cumple_recepcion: id_vehiculo, id_conductor, id_empresa_transporte,
-     *                    id_tipo_vehiculo, id_proveedor_minero,
-     *                    fecha_hora_ingreso no nulos.
-     * - cumple: cumple_pesos AND cumple_fechas AND cumple_recepcion.
-     *
-     * El proveedor se evalua con la MISMA resolucion que el listado de
-     * particiones: COALESCE(lote padre, recepcion de la particion, recepcion
-     * padre). Una particion hereda el proveedor del lote, asi que su propia
-     * recepcion ficticia puede tenerlo en NULL sin que eso impida validar.
-     *
-     * Reglas a nivel lote:
-     * - cumple_suma: ABS(SUM(participaciones.peso_neto) - lote.peso_neto) <= 0.01.
-     * - lote_cumple: cumple_suma AND TODAS las particiones activas cumplen.
+     * para evaluar reglas de validación sobre uno o varios lotes.
      *
      * @param  array<int, int>  $idLotes
      * @return array<int, array<string, mixed>>
@@ -612,7 +1298,6 @@ class ValidacionDistribucionData
 
         $rows = DB::select($sql, $idLotes);
 
-        // Acumular por lote.
         $evaluacion = [];
         foreach ($idLotes as $id) {
             $evaluacion[$id] = [
@@ -681,7 +1366,6 @@ class ValidacionDistribucionData
             if (empty($r->fecha_hora_ingreso)) {
                 $camposFaltantes[] = 'recepcion.fecha_hora_ingreso';
             }
-            // fecha_hora_salida es opcional: no se exige para validar.
 
             $cumpleRecepcion = ! in_array('recepcion.id_vehiculo', $camposFaltantes, true)
                 && ! in_array('recepcion.id_conductor', $camposFaltantes, true)
@@ -704,7 +1388,6 @@ class ValidacionDistribucionData
             ];
         }
 
-        // Reglas a nivel lote.
         foreach ($evaluacion as $idLote => &$eval) {
             $suma = round((float) $eval['suma_pesos_netos'], 2);
             $pesoLote = round((float) $eval['peso_neto_lote'], 2);
@@ -726,10 +1409,6 @@ class ValidacionDistribucionData
         }
         unset($eval);
 
-        // Si un lote no tiene particiones activas (no se incluyo en el WHERE):
-        // no hay requisitos que validar, por lo que el lote es trivialmente valido.
-        // Esto permite que un lote sin particiones (caso degenerado, p.ej. recepcion
-        // unica sin necesidad de fraccionamiento) pueda marcarse como validado.
         foreach ($evaluacion as $idLote => &$eval) {
             if (empty($eval['particiones'])) {
                 $eval['cumple_suma'] = true;
@@ -742,7 +1421,7 @@ class ValidacionDistribucionData
     }
 
     /**
-     * Obtener la información completa para el Ticket de Balanza de un lote padre en formato PDF.
+     * Obtener la información completa para el Ticket de Balanza de un lote padre.
      */
     public static function get_ticket_balanza_lote(int $idLote): ?array
     {
@@ -752,6 +1431,7 @@ class ValidacionDistribucionData
             lot.correlativo AS correlativo,
             tb.id AS ticket_numero,
             tb.correlativo AS ticket_correlativo,
+            tb.numero_correlativo AS ticket_numero_correlativo,
             tb.created_at AS fecha_impresion,
 
             CASE WHEN du.unidad_id IS NOT NULL THEN veh_unidad.placa ELSE vh.placa END AS placa,
@@ -786,21 +1466,19 @@ class ValidacionDistribucionData
             dep_cori.nombre            AS departamento_concesion,
             prv_cori.nombre            AS provincia_concesion,
             dis_cori.nombre            AS distrito_concesion,
-            zo.nombre AS zona_origen_nombre,
+            po.direccion               AS punto_origen_direccion,
+            po.direccion               AS zona_origen_nombre,
 
             lot.observaciones AS observaciones,
             NULL AS observacion_peso_inicial,
             NULL AS observacion_peso_final,
 
-            -- Aliases canónicos que consume el PDF del ticket: en RECEPCIÓN el
-            -- BRUTO es la 1ra pesada y la TARA la 2da.
             lot.fecha_hora_peso_inicial                AS fecha_hora_peso_bruto,
             lot.peso_inicial AS peso_bruto,
             lot.fecha_hora_peso_final                  AS fecha_hora_peso_tara,
             lot.peso_final AS peso_tara,
             lot.peso_neto AS peso_neto,
 
-            -- Datos de despacho (última distribución activa del lote)
             desp_info.despacho_correlativo AS despacho_correlativo,
             desp_info.planta_destino_nombre AS planta_destino_nombre,
 
@@ -810,15 +1488,14 @@ class ValidacionDistribucionData
 
         FROM lote_mineral lot
         LEFT JOIN ticket_balanza tb ON tb.id = lot.id_ticket_balanza
-        LEFT JOIN lote_guia ltg ON ltg.id_lote_mineral = lot.id
-        LEFT JOIN guia_primer_tramo gui ON gui.id = ltg.id_guia_primer_tramo
+        ".self::join_guia_lote('lot', 'gui').'
         LEFT JOIN recepcion_unidad rec ON rec.id = lot.id_recepcion_unidad
-        ".self::join_proveedor_principal('rec').'
-        LEFT JOIN vehiculo vh ON vh.id = COALESCE(rec.id_vehiculo, gui.id_vehiculo)
-        LEFT JOIN proveedor pr ON pr.id = COALESCE(lot.id_proveedor_minero, gui.id_proveedor, prp.id_proveedor_minero)
-        LEFT JOIN conductor cnd ON cnd.id = COALESCE(rec.id_conductor, gui.id_conductor)
-        LEFT JOIN empresa_transporte emp ON emp.id = COALESCE(rec.id_empresa_transporte, gui.id_empresa_transporte)
-        LEFT JOIN sucursal sc ON sc.id = COALESCE(rec.id_sucursal, gui.id_sucursal)
+        '.self::join_proveedor_principal('rec').'
+        LEFT JOIN vehiculo vh ON vh.id = rec.id_vehiculo
+        LEFT JOIN proveedor pr ON pr.id = COALESCE(lot.id_proveedor_minero, gui.id_proveedor_emisor, prp.id_proveedor_minero)
+        LEFT JOIN conductor cnd ON cnd.id = rec.id_conductor
+        LEFT JOIN empresa_transporte emp ON emp.id = rec.id_empresa_transporte
+        LEFT JOIN sucursal sc ON sc.id = rec.id_sucursal
         LEFT JOIN departamento dep_sc ON dep_sc.id = sc.id_departamento
         LEFT JOIN provincia prv_sc ON prv_sc.id = sc.id_provincia
         LEFT JOIN distrito dis_sc ON dis_sc.id = sc.id_distrito
@@ -826,26 +1503,22 @@ class ValidacionDistribucionData
         LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
         LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
         LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
-        LEFT JOIN zona_origen zo ON zo.id = lot.id_zona_origen
+        LEFT JOIN punto_guia po ON po.id = lot.id_punto_origen
         LEFT JOIN empleado eml ON eml.id = rec.id_empleado_recepcion
         LEFT JOIN cargo cr ON cr.id = eml.id_cargo
-        -- Última distribución activa del lote (para contexto de despacho)
         LEFT JOIN (
             SELECT
                 dd.id_lote_mineral,
                 d.correlativo AS despacho_correlativo,
-                pd.razon_social AS planta_destino_nombre
+                cl.razon_social AS planta_destino_nombre
             FROM distribucion_detalle ddt
             INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
-            INNER JOIN distribucion di ON di.id = ddt.id_distribucion
-            INNER JOIN despacho d ON d.id = di.id_despacho
-            LEFT JOIN planta_destino pd ON pd.id = d.id_planta_destino
+            INNER JOIN despacho d ON d.id = dd.id_despacho
+            LEFT JOIN cliente cl ON cl.id = d.id_cliente
             WHERE dd.id_lote_mineral = :id_lote_desp
-            ORDER BY di.created_at DESC, ddt.id DESC
+            ORDER BY d.created_at DESC, ddt.id DESC
             LIMIT 1
         ) desp_info ON desp_info.id_lote_mineral = lot.id
-        -- Unidad del despacho (cuando el pesaje fue vía distribución): lleva la placa,
-        -- transportista y conductor que el usuario ingresó al pesar, no los del lote original.
         LEFT JOIN (
             SELECT
                 dd.id_lote_mineral,
@@ -854,9 +1527,8 @@ class ValidacionDistribucionData
                 ru_unidad.id_empresa_transporte AS unidad_emp_trans_id,
                 ru_unidad.id_conductor AS unidad_conductor_id
             FROM distribucion_detalle ddt_unidad
-            INNER JOIN distribucion di_unidad ON di_unidad.id = ddt_unidad.id_distribucion
             INNER JOIN despacho_detalle dd ON dd.id = ddt_unidad.id_despacho_detalle
-            INNER JOIN recepcion_unidad ru_unidad ON ru_unidad.id_distribucion = di_unidad.id
+            INNER JOIN recepcion_unidad ru_unidad ON ru_unidad.id = ddt_unidad.id_recepcion_unidad
             WHERE dd.id_lote_mineral = :id_lote_unidad
               AND ddt_unidad.id_ticket_balanza IS NOT NULL
             ORDER BY ddt_unidad.id DESC
@@ -878,11 +1550,10 @@ class ValidacionDistribucionData
             $item->peso_bruto = $item->peso_bruto !== null ? (float) $item->peso_bruto : null;
             $item->peso_tara = $item->peso_tara !== null ? (float) $item->peso_tara : null;
             $item->peso_neto = $item->peso_neto !== null ? (float) $item->peso_neto : null;
+            $item->ticket_numero_correlativo = $item->ticket_numero_correlativo !== null ? (int) $item->ticket_numero_correlativo : null;
             $item->despacho_correlativo = $item->despacho_correlativo !== null ? (string) $item->despacho_correlativo : null;
             $item->planta_destino_nombre = $item->planta_destino_nombre !== null ? (string) $item->planta_destino_nombre : null;
 
-            // Ticket de RECEPCIÓN: la guía es la del primer tramo donde se
-            // registró el lote.
             GuiasData::aplicar_guia_recepcion($item, $idLote);
 
             return (array) $item;

@@ -2,7 +2,7 @@
 
 namespace App\Modules\CuentasBancariasPlantaDestino\Data;
 
-use App\Models\CuentaBancariaPlantaDestino;
+use App\Models\CuentaBancariaCliente;
 use App\Shared\Enums\_Generic\EstadoBase;
 use Illuminate\Support\Facades\DB;
 
@@ -27,14 +27,14 @@ class CuentasBancariasPlantaDestinoData
             cb.es_para_detraccion,
             cb.estado
         FROM
-            cuenta_bancaria_planta_destino cb
+            cuenta_bancaria_cliente cb
         INNER JOIN banco bc ON bc.id = cb.id_banco
         WHERE 1 = 1
         ';
 
         $params = [];
         if ($id_planta !== null) {
-            $sql .= ' AND cb.id_planta_destino = :id_planta';
+            $sql .= ' AND cb.id_cliente = :id_planta';
             $params['id_planta'] = $id_planta;
         }
 
@@ -57,7 +57,7 @@ class CuentasBancariasPlantaDestinoData
 
     public static function existe_cuenta_bancaria(int $id_planta, int $id_banco, string $numero_cuenta, ?int $excluirId = null): bool
     {
-        $query = CuentaBancariaPlantaDestino::where('id_planta_destino', $id_planta)
+        $query = CuentaBancariaCliente::where('id_cliente', $id_planta)
             ->where('id_banco', $id_banco)
             ->where('numero_cuenta', $numero_cuenta);
 
@@ -76,8 +76,8 @@ class CuentasBancariasPlantaDestinoData
         ?string $cci,
         int $es_para_detraccion
     ): int {
-        return CuentaBancariaPlantaDestino::insertGetId([
-            'id_planta_destino' => $id_planta,
+        return CuentaBancariaCliente::insertGetId([
+            'id_cliente' => $id_planta,
             'id_banco' => $id_banco,
             'moneda' => $moneda,
             'numero_cuenta' => $numero_cuenta,
@@ -95,7 +95,7 @@ class CuentasBancariasPlantaDestinoData
         ?string $cci,
         int $es_para_detraccion
     ): bool {
-        return CuentaBancariaPlantaDestino::where('id', $id)->update([
+        return CuentaBancariaCliente::where('id', $id)->update([
             'id_banco' => $id_banco,
             'moneda' => $moneda,
             'numero_cuenta' => $numero_cuenta,
@@ -106,6 +106,6 @@ class CuentasBancariasPlantaDestinoData
 
     public static function cambiar_estado_cuenta_bancaria(int $id, string $estado): bool
     {
-        return CuentaBancariaPlantaDestino::where('id', $id)->update(['estado' => $estado]) >= 0;
+        return CuentaBancariaCliente::where('id', $id)->update(['estado' => $estado]) >= 0;
     }
 }

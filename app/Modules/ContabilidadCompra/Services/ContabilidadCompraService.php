@@ -11,8 +11,12 @@ use App\Modules\ContabilidadCompra\Data\ContabilidadCompraData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\ContabilidadCompra\EstadoComprobanteCompra;
 use App\Shared\Enums\ContabilidadCompra\TipoAprobacionComprobante;
+use App\Shared\Enums\ContabilidadCompra\TipoNotaComprobante;
 use App\Shared\Helpers\ArchivoHelper;
+use App\Shared\Responses\_Generic\RES_CambiosLog;
 use App\Shared\Responses\ApiResponse;
+use BackedEnum;
+use DateTimeInterface;
 use Exception;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -63,7 +67,7 @@ class ContabilidadCompraService
 
                 return ApiResponse::error("La valorización con ID {$idValorizacion} no existe.");
             }
-            if ($valorizacion->estado->value !== \App\Shared\Enums\ValorizacionCompra\EstadoValorizacionCompra::Aprobado->value) {
+            if (self::estado_valor($valorizacion->estado) !== \App\Shared\Enums\ValorizacionCompra\EstadoValorizacionCompra::Aprobado->value) {
                 DB::rollBack();
 
                 return ApiResponse::error('Solo se pueden registrar comprobantes de valorizaciones aprobadas.');
@@ -187,6 +191,180 @@ class ContabilidadCompraService
     }
 
     /**
+     * Editar datos básicos de un comprobante de compra (serie, número, fecha_emision,
+     * tipo_cambio_venta) mientras no esté Anulado.
+     *
+     * Regla clave de TC: si cambia `tipo_cambio_venta`, SOLO se recalculan
+     * `monto_detraccion_soles` y `monto_detraccion_soles_final`. No se alteran
+     * `valor_venta`, `monto_igv`, `total`, `monto_detraccion` ni `monto_neto` (USD).
+     *
+     * @param  array<string,mixed>  $payload
+     */
+    public static function editar_comprobante(int $id, array $payload): array
+    {
+        $comprobante = ComprobanteCompra::find($id);
+        if (! $comprobante) {
+            return ApiResponse::error("Comprobante con ID {$id} no encontrado.");
+        }
+
+        if (self::estado_valor($comprobante->estado) === EstadoComprobanteCompra::Anulado->value) {
+            return ApiResponse::error('No se puede editar un comprobante anulado.');
+        }
+
+        $idEmpleado = (int) ($payload['id_empleado'] ?? 0);
+        if (! $idEmpleado) {
+            return ApiResponse::error('No se pudo identificar el empleado autenticado.');
+        }
+
+        $motivo = isset($payload['motivo']) && trim((string) $payload['motivo']) !== ''
+            ? trim((string) $payload['motivo'])
+            : 'Edición de comprobante de compra';
+
+        $resultado = self::preparar_actualizacion_comprobante($comprobante, $payload);
+        $campos = $resultado['campos'];
+        $cambios = $resultado['cambios'];
+
+        if (empty($cambios)) {
+            return ApiResponse::error('No se detectaron cambios para actualizar.');
+        }
+
+        DB::beginTransaction();
+        try {
+            $logActual = ContabilidadCompraData::parse_json_array($comprobante->cambios_log ?? null);
+            $logActual[] = RES_CambiosLog::crear($idEmpleado, $motivo, $cambios);
+            $campos['cambios_log'] = json_encode(array_values($logActual));
+
+            ContabilidadCompraData::actualizar_comprobante($id, $campos);
+
+            $comprobante->refresh();
+            $nuevoEstado = self::resolver_estado_por_pagos($comprobante);
+            if ($nuevoEstado !== null) {
+                ContabilidadCompraData::actualizar_estado($id, $nuevoEstado);
+            }
+
+            DB::commit();
+
+            return ApiResponse::success(
+                ContabilidadCompraData::get_comprobante_by_id($id),
+                'Comprobante actualizado correctamente.'
+            );
+        } catch (Exception $e) {
+            DB::rollBack();
+
+            return ApiResponse::error('Error al editar comprobante: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * Construye el diff de campos editables de un comprobante aplicando la regla
+     * de TC (solo recalcula detracción en soles; nunca modifica montos en USD).
+     * Reutilizado por `editar_comprobante` y refacturación por Nota de Crédito.
+     *
+     * @param  array<string,mixed>  $payload
+     * @return array{campos: array<string,mixed>, cambios: array<int, array{campo_bd: string, campo: string, valor_anterior: mixed, valor_nuevo: mixed}>}
+     */
+    public static function preparar_actualizacion_comprobante(ComprobanteCompra $comprobante, array $payload): array
+    {
+        $campos = [];
+        $cambios = [];
+
+        if (array_key_exists('serie', $payload) && $payload['serie'] !== null && trim((string) $payload['serie']) !== '') {
+            $nuevaSerie = strtoupper(trim((string) $payload['serie']));
+            $serieActual = (string) $comprobante->serie;
+            if ($nuevaSerie !== $serieActual) {
+                $campos['serie'] = $nuevaSerie;
+                $cambios[] = [
+                    'campo_bd' => 'serie',
+                    'campo' => 'Serie',
+                    'valor_anterior' => $serieActual,
+                    'valor_nuevo' => $nuevaSerie,
+                ];
+            }
+        }
+
+        if (array_key_exists('numero', $payload) && $payload['numero'] !== null && trim((string) $payload['numero']) !== '') {
+            $nuevoNumero = trim((string) $payload['numero']);
+            $numeroActual = (string) $comprobante->numero;
+            if ($nuevoNumero !== $numeroActual) {
+                $campos['numero'] = $nuevoNumero;
+                $cambios[] = [
+                    'campo_bd' => 'numero',
+                    'campo' => 'Número',
+                    'valor_anterior' => $numeroActual,
+                    'valor_nuevo' => $nuevoNumero,
+                ];
+            }
+        }
+
+        if (array_key_exists('fecha_emision', $payload) && $payload['fecha_emision'] !== null && trim((string) $payload['fecha_emision']) !== '') {
+            $nuevaFecha = substr(trim((string) $payload['fecha_emision']), 0, 10);
+            $fechaActual = $comprobante->fecha_emision instanceof DateTimeInterface
+                ? $comprobante->fecha_emision->format('Y-m-d')
+                : substr((string) $comprobante->fecha_emision, 0, 10);
+            if ($nuevaFecha !== $fechaActual) {
+                $campos['fecha_emision'] = $nuevaFecha;
+                $cambios[] = [
+                    'campo_bd' => 'fecha_emision',
+                    'campo' => 'Fecha de emisión',
+                    'valor_anterior' => $fechaActual,
+                    'valor_nuevo' => $nuevaFecha,
+                ];
+            }
+        }
+
+        if (array_key_exists('tipo_cambio_venta', $payload) && $payload['tipo_cambio_venta'] !== null && $payload['tipo_cambio_venta'] !== '') {
+            $nuevoTc = round((float) $payload['tipo_cambio_venta'], 6);
+            $tcActual = round((float) $comprobante->tipo_cambio_venta, 6);
+            if ($nuevoTc > 0 && abs($nuevoTc - $tcActual) > 0.000001) {
+                $montoDetraccionUsd = (float) $comprobante->monto_detraccion;
+                $detraccionSolesActual = (float) $comprobante->monto_detraccion_soles;
+                $nuevaDetraccionSoles = round($montoDetraccionUsd * $nuevoTc, 2);
+
+                $montoNeto = (float) $comprobante->monto_neto;
+                $montoNetoFinal = (float) $comprobante->monto_neto_final;
+                $detraccionSolesFinalActual = (float) $comprobante->monto_detraccion_soles_final;
+                $nuevaDetraccionSolesFinal = $montoNeto > 0
+                    ? max(0.0, round($nuevaDetraccionSoles * ($montoNetoFinal / $montoNeto), 2))
+                    : 0.0;
+
+                $campos['tipo_cambio_venta'] = $nuevoTc;
+                $campos['monto_detraccion_soles'] = $nuevaDetraccionSoles;
+                $campos['monto_detraccion_soles_final'] = $nuevaDetraccionSolesFinal;
+
+                $cambios[] = [
+                    'campo_bd' => 'tipo_cambio_venta',
+                    'campo' => 'Tipo de cambio venta',
+                    'valor_anterior' => $tcActual,
+                    'valor_nuevo' => $nuevoTc,
+                ];
+
+                if (abs($nuevaDetraccionSoles - $detraccionSolesActual) > 0.001) {
+                    $cambios[] = [
+                        'campo_bd' => 'monto_detraccion_soles',
+                        'campo' => 'Detracción (S/)',
+                        'valor_anterior' => round($detraccionSolesActual, 2),
+                        'valor_nuevo' => $nuevaDetraccionSoles,
+                    ];
+                }
+
+                if (abs($nuevaDetraccionSolesFinal - $detraccionSolesFinalActual) > 0.001) {
+                    $cambios[] = [
+                        'campo_bd' => 'monto_detraccion_soles_final',
+                        'campo' => 'Detracción final (S/)',
+                        'valor_anterior' => round($detraccionSolesFinalActual, 2),
+                        'valor_nuevo' => $nuevaDetraccionSolesFinal,
+                    ];
+                }
+            }
+        }
+
+        return [
+            'campos' => $campos,
+            'cambios' => $cambios,
+        ];
+    }
+
+    /**
      * Gestionar las evidencias de un comprobante de compra: agregar archivos
      * nuevos y/o eliminar los que ya estaban adjuntos.
      *
@@ -203,10 +381,7 @@ class ContabilidadCompraService
             return ApiResponse::error("Comprobante con ID {$id} no encontrado.");
         }
 
-        $evidenciasActuales = $comprobante->evidencias ?? [];
-        if (! is_array($evidenciasActuales)) {
-            $evidenciasActuales = json_decode((string) $evidenciasActuales, true) ?? [];
-        }
+        $evidenciasActuales = ContabilidadCompraData::parse_json_array($comprobante->evidencias ?? null);
 
         $pathsEliminar = array_values(array_unique(array_filter(
             array_map(static fn ($path): string => is_string($path) ? trim($path) : '', $pathsEliminar),
@@ -236,7 +411,7 @@ class ContabilidadCompraService
                 $restantes[] = $evidencia;
             }
 
-            $comprobante->evidencias = array_merge($restantes, $nuevosGuardados);
+            $comprobante->evidencias = json_encode(array_values(array_merge($restantes, $nuevosGuardados)));
             $comprobante->save();
 
             DB::commit();
@@ -289,7 +464,7 @@ class ContabilidadCompraService
                 return ApiResponse::error("Comprobante con ID {$id} no encontrado.");
             }
 
-            if ($comprobante->estado->value === EstadoComprobanteCompra::Anulado->value) {
+            if (self::estado_valor($comprobante->estado) === EstadoComprobanteCompra::Anulado->value) {
                 return ApiResponse::error('El comprobante está anulado.');
             }
 
@@ -308,7 +483,7 @@ class ContabilidadCompraService
                 ? [TipoAprobacionComprobante::Gerencia->value, TipoAprobacionComprobante::Documentaria->value]
                 : [$tipoEnum->value];
 
-            $aprobaciones = $comprobante->aprobaciones ?? [];
+            $aprobaciones = ContabilidadCompraData::parse_json_array($comprobante->aprobaciones ?? null);
             $encontrado = false;
             foreach ($aprobaciones as $idx => $ap) {
                 if (in_array($ap['tipo'] ?? '', $targetTipos, true)) {
@@ -351,47 +526,96 @@ class ContabilidadCompraService
     }
 
     /**
-     * Anular un comprobante (cascada: anula también sus pagos vigentes).
+     * Anular un comprobante (cascada: anula también sus pagos y notas vigentes).
+     * Opcionalmente registra la Nota de Crédito de anulación en `comprobante_nota`
+     * dentro de la misma transacción.
      *
-     * @param  array<string,mixed>  $payload  Contiene: 'motivo'
+     * @param  array<string,mixed>  $payload  Contiene: 'motivo', 'id_empleado_anulacion' y opcionales 'codigo_nota', 'fecha_emision_nota'
+     * @param  array<int,\Illuminate\Http\UploadedFile>  $archivosNota
      */
-    public static function anular_comprobante(int $id, array $payload): array
+    public static function anular_comprobante(int $id, array $payload, array $archivosNota = []): array
     {
+        $comprobante = ComprobanteCompra::find($id);
+        if (! $comprobante) {
+            return ApiResponse::error("Comprobante con ID {$id} no encontrado.");
+        }
+
+        $estadoActual = self::estado_valor($comprobante->estado);
+        if ($estadoActual === EstadoComprobanteCompra::Anulado->value) {
+            return ApiResponse::error('El comprobante ya se encuentra anulado.');
+        }
+
+        $motivo = trim((string) ($payload['motivo'] ?? ''));
+        if ($motivo === '') {
+            return ApiResponse::error('El motivo de anulación es obligatorio.');
+        }
+
+        $idEmpleadoAnulacion = (int) ($payload['id_empleado_anulacion'] ?? 0);
+        if (! $idEmpleadoAnulacion) {
+            return ApiResponse::error('No se pudo identificar el empleado autenticado.');
+        }
+
+        $codigoNota = trim((string) ($payload['codigo_nota'] ?? ''));
+        $fechaEmisionNota = trim((string) ($payload['fecha_emision_nota'] ?? ''));
+        $registrarNotaAnulacion = $codigoNota !== '' || $fechaEmisionNota !== '' || ! empty($archivosNota);
+
+        if ($codigoNota !== '' && ComprobanteNotaData::existe_codigo_nota($id, $codigoNota)) {
+            return ApiResponse::error("Ya existe una nota con el código '{$codigoNota}' en este comprobante.");
+        }
+
         DB::beginTransaction();
         try {
-            $comprobante = ComprobanteCompra::find($id);
-            if (! $comprobante) {
-                return ApiResponse::error("Comprobante con ID {$id} no encontrado.");
-            }
-
-            if ($comprobante->estado->value === EstadoComprobanteCompra::Anulado->value) {
-                return ApiResponse::error('El comprobante ya se encuentra anulado.');
-            }
-
-            $motivo = trim((string) ($payload['motivo'] ?? ''));
-            if ($motivo === '') {
-                return ApiResponse::error('El motivo de anulación es obligatorio.');
-            }
-
-            $idEmpleadoAnulacion = (int) ($payload['id_empleado_anulacion'] ?? 0);
-            if (! $idEmpleadoAnulacion) {
-                return ApiResponse::error('No se pudo identificar el empleado autenticado.');
-            }
-
             $pagosAnulados = ContabilidadCompraData::anular_pagos_del_comprobante($id, $idEmpleadoAnulacion, $motivo);
 
-            // Cascada: las notas de crédito/débito vigentes del comprobante también se anulan
+            // Cascada: las notas de crédito/débito vigentes previas del comprobante también se anulan
             $notasAnuladas = ComprobanteNotaData::anular_notas_del_comprobante($id, $idEmpleadoAnulacion, $motivo);
 
-            ContabilidadCompraData::anular_comprobante($id, $idEmpleadoAnulacion, $motivo);
+            $notaAnulacionId = null;
+            if ($registrarNotaAnulacion) {
+                $docsGuardados = ! empty($archivosNota)
+                    ? ArchivoHelper::guardarArchivos('notas-comprobantes', $archivosNota)
+                    : [];
+
+                $notaAnulacionId = ComprobanteNotaData::insertar_nota([
+                    'id_comprobante_compra' => $id,
+                    'id_empleado_registro' => $idEmpleadoAnulacion,
+                    'tipo' => TipoNotaComprobante::Credito->value,
+                    'fecha_emision' => $fechaEmisionNota !== '' ? $fechaEmisionNota : now()->format('Y-m-d'),
+                    'codigo_nota' => $codigoNota !== '' ? $codigoNota : null,
+                    'motivo' => 'Anulación de la operación',
+                    'monto' => 0,
+                    'documentos' => ! empty($docsGuardados) ? json_encode(array_values($docsGuardados)) : null,
+                ]);
+            }
+
+            $logActual = ContabilidadCompraData::parse_json_array($comprobante->cambios_log ?? null);
+            $logActual[] = RES_CambiosLog::crear($idEmpleadoAnulacion, $motivo, [
+                [
+                    'campo_bd' => 'estado',
+                    'campo' => 'Estado',
+                    'valor_anterior' => $estadoActual,
+                    'valor_nuevo' => EstadoComprobanteCompra::Anulado->value,
+                ],
+            ]);
+
+            ContabilidadCompraData::anular_comprobante(
+                $id,
+                $idEmpleadoAnulacion,
+                $motivo,
+                EstadoComprobanteCompra::Anulado,
+                $logActual
+            );
 
             DB::commit();
 
             $detalle = ContabilidadCompraData::get_comprobante_by_id($id);
             $detalle->pagos_anulados_en_cascada = $pagosAnulados;
             $detalle->notas_anuladas_en_cascada = $notasAnuladas;
+            $detalle->nota_anulacion_id = $notaAnulacionId;
 
-            $mensaje = "Comprobante anulado. {$pagosAnulados} pago(s) y {$notasAnuladas} nota(s) asociado(s) también fueron anulados.";
+            $mensaje = $notaAnulacionId !== null
+                ? "Comprobante anulado con nota de crédito de anulación registrada. {$pagosAnulados} pago(s) y {$notasAnuladas} nota(s) previa(s) anulados."
+                : "Comprobante anulado. {$pagosAnulados} pago(s) y {$notasAnuladas} nota(s) asociado(s) también fueron anulados.";
 
             return ApiResponse::success($detalle, $mensaje);
         } catch (Exception $e) {
@@ -416,11 +640,11 @@ class ContabilidadCompraService
                 return ApiResponse::error("Comprobante con ID {$idComprobante} no encontrado.");
             }
 
-            if ($comprobante->estado->value === EstadoComprobanteCompra::Anulado->value) {
+            if (self::estado_valor($comprobante->estado) === EstadoComprobanteCompra::Anulado->value) {
                 return ApiResponse::error('No se pueden registrar pagos sobre un comprobante anulado.');
             }
 
-            $todasAprobadas = collect($comprobante->aprobaciones ?? [])->every(fn ($a) => ($a['esta_aprobado'] ?? false) === true);
+            $todasAprobadas = collect(ContabilidadCompraData::parse_json_array($comprobante->aprobaciones ?? null))->every(fn ($a) => ($a['esta_aprobado'] ?? false) === true);
             if (! $todasAprobadas) {
                 return ApiResponse::error('Debe completar las 3 aprobaciones antes de registrar pagos.');
             }
@@ -482,30 +706,13 @@ class ContabilidadCompraService
             // Verificar si ya quedó completamente pagado (transición a Pagado)
             $nuevoEstado = self::resolver_estado_por_pagos($comprobante);
             if ($nuevoEstado !== null) {
-                $comprobante->estado = $nuevoEstado;
+                $comprobante->estado = $nuevoEstado->value;
             }
             $comprobante->save();
 
             DB::commit();
 
-            $detallePago = DB::table('pago_comprobante_compra')
-                ->leftJoin('empleado as emp_reg', 'emp_reg.id', '=', 'pago_comprobante_compra.id_empleado_registro')
-                ->leftJoin('cuenta_bancaria_empresa as cn', 'cn.id', '=', 'pago_comprobante_compra.id_cuenta_bancaria_empresa')
-                ->leftJoin('banco as bco_emp', 'bco_emp.id', '=', 'cn.id_banco')
-                ->leftJoin('cuenta_bancaria_proveedor as cp', 'cp.id', '=', 'pago_comprobante_compra.id_cuenta_bancaria_proveedor')
-                ->leftJoin('banco as bco_prov', 'bco_prov.id', '=', 'cp.id_banco')
-                ->where('pago_comprobante_compra.id', $idPago)
-                ->select(
-                    'pago_comprobante_compra.*',
-                    DB::raw("CONCAT(emp_reg.nombre, ' ', emp_reg.apellido) AS empleado_registro_nombre"),
-                    'bco_emp.nombre as banco_empresa_nombre',
-                    'cn.numero_cuenta as empresa_numero_cuenta',
-                    'cn.moneda as empresa_moneda',
-                    'bco_prov.nombre as banco_proveedor_nombre',
-                    'cp.numero_cuenta as proveedor_numero_cuenta',
-                    'cp.moneda as proveedor_moneda'
-                )
-                ->first();
+            $detallePago = ContabilidadCompraData::get_pago_by_id($idPago);
 
             return ApiResponse::success($detallePago, 'Pago registrado correctamente.');
         } catch (Exception $e) {
@@ -565,8 +772,8 @@ class ContabilidadCompraService
                     $comprobante->avance_pago_neto = max(0, round((float) $comprobante->avance_pago_neto - $monto, 2));
                 }
                 // Si estaba en Pagado y al revertir queda incompleto, volver a En Proceso
-                if ($comprobante->estado->value === EstadoComprobanteCompra::Pagado->value) {
-                    $comprobante->estado = EstadoComprobanteCompra::EnProceso;
+                if (self::estado_valor($comprobante->estado) === EstadoComprobanteCompra::Pagado->value) {
+                    $comprobante->estado = EstadoComprobanteCompra::EnProceso->value;
                 }
                 $comprobante->save();
             }
@@ -595,6 +802,18 @@ class ContabilidadCompraService
     }
 
     /**
+     * Obtiene el string de un estado sin asumir si el modelo tiene `$casts` enum.
+     */
+    public static function estado_valor(mixed $estado): string
+    {
+        if ($estado instanceof BackedEnum) {
+            return (string) $estado->value;
+        }
+
+        return (string) ($estado ?? '');
+    }
+
+    /**
      * Calcular el estado del comprobante en función de sus aprobaciones.
      * Devuelve null si debe quedarse en el estado actual.
      */
@@ -603,7 +822,7 @@ class ContabilidadCompraService
         $todas = collect($aprobaciones)->every(fn ($a) => ($a['esta_aprobado'] ?? false) === true);
         $alguna = collect($aprobaciones)->contains(fn ($a) => ($a['esta_aprobado'] ?? false) === true);
 
-        $actual = $comprobante->estado->value;
+        $actual = self::estado_valor($comprobante->estado);
 
         if ($todas) {
             if ($actual === EstadoComprobanteCompra::Pagado->value) {
@@ -637,12 +856,13 @@ class ContabilidadCompraService
      */
     public static function resolver_estado_por_pagos(ComprobanteCompra $comprobante): ?EstadoComprobanteCompra
     {
-        if ($comprobante->estado->value === EstadoComprobanteCompra::Anulado->value) {
+        $estadoActual = self::estado_valor($comprobante->estado);
+        if ($estadoActual === EstadoComprobanteCompra::Anulado->value) {
             return null;
         }
 
-        $aprobaciones = $comprobante->aprobaciones ?? [];
-        $todasAprobadas = collect($aprobaciones)->every(fn ($a) => ($a['esta_aprobado'] ?? false) === true);
+        $aprobaciones = ContabilidadCompraData::parse_json_array($comprobante->aprobaciones ?? null);
+        $todasAprobadas = ! empty($aprobaciones) && collect($aprobaciones)->every(fn ($a) => ($a['esta_aprobado'] ?? false) === true);
         if (! $todasAprobadas) {
             return null;
         }
@@ -651,14 +871,14 @@ class ContabilidadCompraService
         $detraccionCompleta = round(ContabilidadCompraData::monto_detraccion_soles_efectivo($comprobante) - (float) $comprobante->avance_pago_detraccion, 2) <= 0.01;
 
         if ($netoCompleto && $detraccionCompleta) {
-            return $comprobante->estado->value === EstadoComprobanteCompra::Pagado->value
+            return $estadoActual === EstadoComprobanteCompra::Pagado->value
                 ? null
                 : EstadoComprobanteCompra::Pagado;
         }
 
         // El saldo ya no está cubierto (una nota de débito elevó el monto a pagar):
         // el comprobante deja de estar Pagado.
-        if ($comprobante->estado->value === EstadoComprobanteCompra::Pagado->value) {
+        if ($estadoActual === EstadoComprobanteCompra::Pagado->value) {
             return EstadoComprobanteCompra::EnProceso;
         }
 

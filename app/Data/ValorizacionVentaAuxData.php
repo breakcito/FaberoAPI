@@ -2,7 +2,7 @@
 
 namespace App\Data;
 
-use App\Models\CondicionComercialPlanta;
+use App\Models\CondicionComercialCliente;
 use App\Shared\Enums\_Generic\ElementoQuimicoValorizacion;
 use App\Shared\Enums\_Generic\EstadoBase;
 use Illuminate\Support\Facades\DB;
@@ -20,8 +20,8 @@ class ValorizacionVentaAuxData
                 pd.id,
                 pd.ruc,
                 pd.razon_social
-            FROM planta_destino pd
-            INNER JOIN despacho d ON d.id_planta_destino = pd.id
+            FROM cliente pd
+            INNER JOIN despacho d ON d.id_cliente = pd.id
             INNER JOIN despacho_detalle dd ON dd.id_despacho = d.id
             WHERE pd.estado = 'Activo'
               AND d.es_anulado = 0
@@ -43,7 +43,7 @@ class ValorizacionVentaAuxData
      * despacho_detalle disponibles para valorizar de una planta específica.
      *
      * Reglas de inclusión (todas deben cumplirse):
-     *  - Pertenecer a un despacho cuya planta_destino = id_planta y no esté anulado.
+     *  - Pertenecer a un despacho cuyo id_cliente = id_planta y no esté anulado.
      *  - Todas las distribuciones hijas deben haber llegado al cliente (fecha_llegada_cliente IS NOT NULL).
      *  - Todas las distribuciones hijas deben tener peso_neto_cliente > 0.
      *  - La suma de peso_neto_cliente de las distribuciones debe ser igual a peso_tomado de despacho_detalle.
@@ -103,17 +103,17 @@ class ValorizacionVentaAuxData
                 (
                     SELECT COUNT(*)
                     FROM distribucion_detalle ddt
-                    INNER JOIN distribucion di ON di.id = ddt.id_distribucion
+                    INNER JOIN recepcion_unidad ru ON ru.id = ddt.id_recepcion_unidad
                     WHERE ddt.id_despacho_detalle = dd.id
-                      AND di.fecha_llegada_cliente IS NOT NULL
+                      AND ru.fecha_llegada_cliente IS NOT NULL
                       AND ddt.peso_neto_cliente > 0
                 ) AS total_distribuciones_validas
             FROM despacho_detalle dd
             INNER JOIN despacho dsp ON dsp.id = dd.id_despacho
-            INNER JOIN planta_destino pd ON pd.id = dsp.id_planta_destino
+            INNER JOIN cliente pd ON pd.id = dsp.id_cliente
             LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
             LEFT JOIN blending b ON b.id = dd.id_blending
-            WHERE dsp.id_planta_destino = :id_planta
+            WHERE dsp.id_cliente = :id_planta
               AND dsp.es_anulado = 0
               AND (dd.ley_oro_final_confirmada = 1 OR dd.ley_plata_final_confirmada = 1)
             ORDER BY dd.id DESC
@@ -124,8 +124,8 @@ class ValorizacionVentaAuxData
         // Cargar condiciones comerciales activas de la planta (Oro y Plata)
         // para auto-asignar la condición cuyo rango de ley coincida con
         // la ley final confirmada en cada despacho_detalle.
-        $condicionesPlanta = CondicionComercialPlanta::query()
-            ->where('id_planta', $idPlanta)
+        $condicionesPlanta = CondicionComercialCliente::query()
+            ->where('id_cliente', $idPlanta)
             ->where('estado', EstadoBase::Activo->value)
             ->get()
             ->sortByDesc('ley_inicio')
@@ -202,10 +202,22 @@ class ValorizacionVentaAuxData
                 });
             }
 
+            $loteCorrelativo = $row->lote_correlativo !== null ? trim((string) $row->lote_correlativo) : null;
+            $blendingCorrelativo = $row->blending_correlativo !== null ? trim((string) $row->blending_correlativo) : null;
+            $codigoInterno = ($loteCorrelativo !== null && $loteCorrelativo !== '')
+                ? $loteCorrelativo
+                : (($blendingCorrelativo !== null && $blendingCorrelativo !== '') ? $blendingCorrelativo : null);
+            $codigoCliente = ($row->codigos_cliente !== null && trim((string) $row->codigos_cliente) !== '')
+                ? trim((string) $row->codigos_cliente)
+                : null;
+
             $result[] = [
                 'id_despacho_detalle' => $idDet,
                 'id_distribucion_detalle' => $idDet, // compatibilidad
                 'codigo_preliminar' => $row->codigo_preliminar !== null ? (string) $row->codigo_preliminar : null,
+                'codigo_interno' => $codigoInterno,
+                'codigo_cliente' => $codigoCliente,
+                'codigos_cliente' => $codigoCliente,
                 'peso_tomado' => $pesoTomado,
                 'peso_neto_cliente' => $pesoTomado,
                 'ley_humedad_cliente' => $row->ley_humedad_cliente !== null ? round((float) $row->ley_humedad_cliente, 3) : 0.0,
@@ -221,10 +233,8 @@ class ValorizacionVentaAuxData
                 'planta_nombre' => (string) ($row->planta_nombre ?? ''),
                 'id_lote_mineral' => $row->id_lote_mineral !== null ? (int) $row->id_lote_mineral : null,
                 'id_blending' => $row->id_blending !== null ? (int) $row->id_blending : null,
-                'lote_correlativo' => $row->lote_correlativo !== null ? (string) $row->lote_correlativo : null,
-                'blending_correlativo' => $row->blending_correlativo !== null ? (string) $row->blending_correlativo : null,
-                'codigo_cliente' => $row->codigos_cliente !== null ? (string) $row->codigos_cliente : null,
-                'codigos_cliente' => $row->codigos_cliente !== null ? (string) $row->codigos_cliente : null,
+                'lote_correlativo' => $loteCorrelativo !== '' ? $loteCorrelativo : null,
+                'blending_correlativo' => $blendingCorrelativo !== '' ? $blendingCorrelativo : null,
                 'condicion_oro' => $condOro ? [
                     'id_condicion_comercial' => (int) $condOro->id,
                     'recuperacion' => (float) $condOro->recuperacion,
@@ -249,12 +259,12 @@ class ValorizacionVentaAuxData
      */
     public static function get_condiciones_comerciales_planta(int $idPlanta): array
     {
-        $rows = DB::table('condicion_comercial_planta as ccp')
-            ->where('ccp.id_planta', $idPlanta)
+        $rows = DB::table('condicion_comercial_cliente as ccp')
+            ->where('ccp.id_cliente', $idPlanta)
             ->where('ccp.estado', 'Activo')
             ->select([
                 'ccp.id',
-                'ccp.id_planta',
+                'ccp.id_cliente as id_planta',
                 'ccp.elemento_quimico',
                 'ccp.ley_inicio',
                 'ccp.ley_fin',

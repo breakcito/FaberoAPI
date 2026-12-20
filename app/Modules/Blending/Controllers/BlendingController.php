@@ -8,10 +8,19 @@ use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Validation\ValidationException;
 
 class BlendingController extends Controller
 {
     public function __construct(protected BlendingService $service) {}
+
+    private function obtenerIdEmpleadoAutenticado(): int
+    {
+        /** @var \App\Models\Usuario|null $user */
+        $user = auth()->user();
+
+        return $user ? (int) ($user->id_empleado ?? $user->id) : 1;
+    }
 
     /**
      * Listar lotes y blendings disponibles para mezclas.
@@ -79,6 +88,7 @@ class BlendingController extends Controller
             $validated = $request->validate([
                 'fecha_hora_blending' => 'nullable|string',
                 'observacion' => 'nullable|string',
+                'notas' => 'nullable|string|max:512',
                 'evidencias' => 'nullable|array',
                 'evidencias.*' => 'file',
                 'id_empresa' => 'nullable|integer|exists:empresa,id',
@@ -88,31 +98,34 @@ class BlendingController extends Controller
                 'detalles.*.peso_tomado' => 'required|numeric|gt:0',
             ]);
 
-            /** @var \App\Models\Usuario|null $user */
-            $user = auth()->user();
-            $idEmpleado = $user ? (int) ($user->id_empleado ?? $user->id) : 1;
-
             $archivos = [];
             if ($request->hasFile('evidencias')) {
                 $archivosRaw = $request->file('evidencias');
                 $archivos = is_array($archivosRaw) ? $archivosRaw : [$archivosRaw];
             }
 
-            $blending = $this->service->crear_blending($validated, $idEmpleado, $archivos);
+            $blending = $this->service->crear_blending(
+                $validated,
+                $this->obtenerIdEmpleadoAutenticado(),
+                $archivos
+            );
 
             return response()->json(ApiResponse::success($blending, 'Blending creado exitosamente'), 201);
+        } catch (ValidationException $e) {
+            return response()->json(ApiResponse::error($e->getMessage(), $e->errors()), 422);
         } catch (Exception $e) {
             return response()->json(ApiResponse::error($e->getMessage()), 400);
         }
     }
 
     /**
-     * Editar metadata o incrementar pesos/lotes de un blending.
+     * Editar metadata, detalles (modificar pesos, agregar o quitar) o adiciones
+     * de un blending no confirmado ni usado en despachos activos.
      */
     public function editar(int $id, Request $request): JsonResponse
     {
         try {
-            foreach (['adiciones', 'evidencias_existentes', 'nombres_evidencias_nuevas', 'nombres_evidencias_eliminadas'] as $field) {
+            foreach (['detalles', 'adiciones', 'evidencias_existentes', 'nombres_evidencias_nuevas', 'nombres_evidencias_eliminadas'] as $field) {
                 $val = $request->input($field);
                 if (is_string($val)) {
                     $request->merge([$field => json_decode($val, true)]);
@@ -122,6 +135,7 @@ class BlendingController extends Controller
             $validated = $request->validate([
                 'fecha_hora_blending' => 'nullable|string',
                 'observacion' => 'nullable|string',
+                'notas' => 'nullable|string|max:512',
                 'evidencias' => 'nullable|array',
                 'evidencias.*' => 'file',
                 'evidencias_existentes' => 'nullable|array',
@@ -129,6 +143,11 @@ class BlendingController extends Controller
                 'nombres_evidencias_nuevas.*' => 'string',
                 'nombres_evidencias_eliminadas' => 'nullable|array',
                 'nombres_evidencias_eliminadas.*' => 'string',
+                'detalles' => 'nullable|array|min:1',
+                'detalles.*.id_detalle' => 'nullable|integer',
+                'detalles.*.id_lote_mineral' => 'nullable|integer',
+                'detalles.*.id_reblending' => 'nullable|integer',
+                'detalles.*.peso_tomado' => 'required_with:detalles|numeric|gt:0',
                 'adiciones' => 'nullable|array',
                 'adiciones.*.id_detalle' => 'nullable|integer',
                 'adiciones.*.id_lote_mineral' => 'nullable|integer',
@@ -136,21 +155,43 @@ class BlendingController extends Controller
                 'adiciones.*.peso_adicional' => 'required_with:adiciones|numeric|gt:0',
             ]);
 
-            /** @var \App\Models\Usuario|null $user */
-            $user = auth()->user();
-            $idEmpleado = $user ? (int) ($user->id_empleado ?? $user->id) : 1;
-
             $archivos = [];
             if ($request->hasFile('evidencias')) {
                 $archivosRaw = $request->file('evidencias');
                 $archivos = is_array($archivosRaw) ? $archivosRaw : [$archivosRaw];
             }
 
-            $blending = $this->service->editar_blending($id, $validated, $idEmpleado, $archivos);
+            $blending = $this->service->editar_blending(
+                $id,
+                $validated,
+                $this->obtenerIdEmpleadoAutenticado(),
+                $archivos
+            );
 
             return response()->json(ApiResponse::success($blending, 'Blending actualizado exitosamente'));
+        } catch (ValidationException $e) {
+            return response()->json(ApiResponse::error($e->getMessage(), $e->errors()), 422);
         } catch (Exception $e) {
             return response()->json(ApiResponse::error($e->getMessage()), 400);
+        }
+    }
+
+    /**
+     * Confirmar un blending para fijar su composición.
+     */
+    public function confirmar(int $id): JsonResponse
+    {
+        try {
+            $blending = $this->service->confirmar_blending(
+                $id,
+                $this->obtenerIdEmpleadoAutenticado()
+            );
+
+            return response()->json(ApiResponse::success($blending, 'Blending confirmado exitosamente'));
+        } catch (Exception $e) {
+            $status = str_contains(strtolower($e->getMessage()), 'no existe') ? 404 : 400;
+
+            return response()->json(ApiResponse::error($e->getMessage()), $status);
         }
     }
 }

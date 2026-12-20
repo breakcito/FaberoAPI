@@ -31,7 +31,7 @@ class DashboardData
      *  - `idProveedorMinero` acota las TN recepcionadas a las unidades
      *    recibidas de ese proveedor (`proveedor_recepcion.id_proveedor_minero`).
      *  - `idPlantaDestino` acota las TN despachadas a los despachos dirigidos
-     *    a esa planta (`despacho.id_planta_destino`).
+     *    a esa planta (`despacho.id_cliente`).
      *
      * @param  int|null  $idProveedorMinero  Proveedor de las TN recepcionadas.
      * @param  int|null  $idPlantaDestino  Planta de destino de los despachos.
@@ -76,20 +76,19 @@ class DashboardData
             CROSS JOIN prm p
             WHERE d.created_at BETWEEN p.fi AND p.ff
               AND d.es_anulado = 0
-              AND (p.planta IS NULL OR d.id_planta_destino = p.planta)
+              AND (p.planta IS NULL OR d.id_cliente = p.planta)
             GROUP BY ym
         ),
         cmp AS (
             SELECT
                 DATE_FORMAT(vc.fecha_hora_valorizacion, \'%Y-%m\') AS ym,
                 vcd.elemento_quimico AS el,
-                COALESCE(SUM(COALESCE(NULLIF(lg.peso_neto, 0), lm.peso_neto, 0)), 0) AS peso,
+                COALESCE(SUM(COALESCE(lm.peso_neto, 0)), 0) AS peso,
                 COALESCE(SUM(vcd.subtotal), 0) AS monto,
-                COALESCE(SUM(vcd.precio_por_tonelada * COALESCE(NULLIF(lg.peso_neto, 0), lm.peso_neto, 0)), 0) AS ptn_pond
+                COALESCE(SUM(vcd.precio_por_tonelada * COALESCE(lm.peso_neto, 0)), 0) AS ptn_pond
             FROM valorizacion_compra vc
             INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_valorizacion_compra = vc.id
-            LEFT JOIN lote_guia lg ON lg.id = vcd.id_lote_guia
-            LEFT JOIN lote_mineral lm ON lm.id = lg.id_lote_mineral
+            LEFT JOIN lote_mineral lm ON lm.id = vcd.id_lote_mineral
             CROSS JOIN prm p
             WHERE vc.fecha_hora_valorizacion BETWEEN p.fi AND p.ff
               AND vc.estado <> \'Anulado\'
@@ -120,11 +119,7 @@ class DashboardData
                 COALESCE(MAX(COALESCE(lm.peso_neto, 0)), 0) / 1000 AS tn
             FROM valorizacion_compra vc
             INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_valorizacion_compra = vc.id
-            LEFT JOIN lote_guia lg ON lg.id = vcd.id_lote_guia
-            LEFT JOIN lote_mineral lm ON lm.id = COALESCE(
-                lg.id_lote_mineral,
-                (SELECT id_lote_mineral FROM particion_lote_mineral WHERE id = lg.id_particion_lote_mineral)
-            )
+            LEFT JOIN lote_mineral lm ON lm.id = vcd.id_lote_mineral
             CROSS JOIN prm p
             WHERE vc.fecha_hora_valorizacion BETWEEN p.fi AND p.ff
               AND vc.estado <> \'Anulado\'
@@ -155,13 +150,12 @@ class DashboardData
                     (CASE WHEN vcd.elemento_quimico = \'Oro\'
                           THEN CASE WHEN ga.id IS NOT NULL THEN COALESCE(ga.ley_oro_cierre, 0) ELSE COALESCE(lm.ley_oro, 0) END
                           ELSE CASE WHEN ga.id IS NOT NULL THEN COALESCE(ga.ley_plata_cierre, 0) ELSE COALESCE(lm.ley_plata, 0) END
-                     END) * COALESCE(NULLIF(lg.peso_neto, 0), lm.peso_neto, 0)
+                     END) * COALESCE(lm.peso_neto, 0)
                 ), 0) AS ley_pond,
-                COALESCE(SUM(COALESCE(NULLIF(lg.peso_neto, 0), lm.peso_neto, 0)), 0) AS peso
+                COALESCE(SUM(COALESCE(lm.peso_neto, 0)), 0) AS peso
             FROM valorizacion_compra vc
             INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_valorizacion_compra = vc.id
-            LEFT JOIN lote_guia lg ON lg.id = vcd.id_lote_guia
-            LEFT JOIN lote_mineral lm ON lm.id = lg.id_lote_mineral
+            LEFT JOIN lote_mineral lm ON lm.id = vcd.id_lote_mineral
             LEFT JOIN grupo_analisis ga ON ga.id = vcd.id_grupo_analisis
             CROSS JOIN prm p
             WHERE vc.fecha_hora_valorizacion BETWEEN p.fi AND p.ff
@@ -375,7 +369,7 @@ class DashboardData
         cv AS (
             SELECT
                 cv.id,
-                cv.id_planta_destino,
+                cv.id_cliente,
                 cv.codigo_comprobante,
                 cv.fecha_emision,
                 cv.estado,
@@ -470,7 +464,7 @@ class DashboardData
                 vv.fecha_hora_valorizacion AS fecha,
                 COALESCE((SELECT SUM(vvd.subtotal) FROM valorizacion_venta_detalle vvd WHERE vvd.id_valorizacion_venta = vv.id), 0) AS monto
             FROM valorizacion_venta vv
-            INNER JOIN planta_destino pd ON pd.id = vv.id_planta
+            INNER JOIN cliente pd ON pd.id = vv.id_planta
             WHERE vv.estado = \'Aprobado\'
               AND EXISTS (
                   SELECT 1 FROM valorizacion_venta_detalle vvd2
@@ -532,7 +526,7 @@ class DashboardData
                     FROM (
                         SELECT pd.razon_social AS nombre, SUM(cv.neto_usd) AS saldo
                         FROM cv
-                        INNER JOIN planta_destino pd ON pd.id = cv.id_planta_destino
+                        INNER JOIN cliente pd ON pd.id = cv.id_cliente
                         GROUP BY pd.id, pd.razon_social
                         HAVING saldo > 0
                         ORDER BY saldo DESC
@@ -561,7 +555,7 @@ class DashboardData
                         cv.detraccion_pen,
                         cv.estado
                     FROM cv
-                    LEFT JOIN planta_destino pd ON pd.id = cv.id_planta_destino
+                    LEFT JOIN cliente pd ON pd.id = cv.id_cliente
                     WHERE cv.neto_usd > 0 OR cv.detraccion_pen > 0
                     ORDER BY cv.neto_usd DESC
                     LIMIT 25

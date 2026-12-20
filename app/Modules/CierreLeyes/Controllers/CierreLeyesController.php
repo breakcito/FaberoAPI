@@ -101,8 +101,8 @@ class CierreLeyesController
             'tipo_origen' => 'nullable|string|in:Interno,Externo',
             'ley_oro' => 'nullable|numeric|min:0',
             'ley_plata' => 'nullable|numeric|min:0',
-            'ley_humedad' => 'nullable|numeric|min:0',
-            'ley_recuperacion' => 'nullable|numeric|min:0',
+            'ley_humedad' => 'nullable|numeric|min:0|max:100',
+            'ley_recuperacion' => 'nullable|numeric|min:0|max:100',
             'documentos.*' => 'nullable|file|max:20480',
             'analisis' => 'nullable|array',
             'analisis.*.id_laboratorio' => 'nullable|integer',
@@ -111,8 +111,8 @@ class CierreLeyesController
             'analisis.*.tipo_origen' => 'nullable|string|in:Interno,Externo',
             'analisis.*.ley_oro' => 'nullable|numeric|min:0',
             'analisis.*.ley_plata' => 'nullable|numeric|min:0',
-            'analisis.*.ley_humedad' => 'nullable|numeric|min:0',
-            'analisis.*.ley_recuperacion' => 'nullable|numeric|min:0',
+            'analisis.*.ley_humedad' => 'nullable|numeric|min:0|max:100',
+            'analisis.*.ley_recuperacion' => 'nullable|numeric|min:0|max:100',
             'analisis.*.documentos.*' => 'nullable|file|max:20480',
         ];
     }
@@ -174,8 +174,8 @@ class CierreLeyesController
         $request->validate([
             'ley_oro' => 'nullable|numeric|min:0',
             'ley_plata' => 'nullable|numeric|min:0',
-            'ley_humedad' => 'nullable|numeric|min:0',
-            'ley_recuperacion' => 'nullable|numeric|min:0',
+            'ley_humedad' => 'nullable|numeric|min:0|max:100',
+            'ley_recuperacion' => 'nullable|numeric|min:0|max:100',
             'ley_oro_confirmada' => 'nullable|boolean',
             'ley_plata_confirmada' => 'nullable|boolean',
             'tipo_origen' => 'nullable|string|in:Interno,Externo',
@@ -200,8 +200,8 @@ class CierreLeyesController
         $request->validate([
             'ley_oro_cierre' => 'nullable|numeric|min:0',
             'ley_plata_cierre' => 'nullable|numeric|min:0',
-            'ley_humedad_cierre' => 'nullable|numeric|min:0',
-            'ley_recuperacion_cierre' => 'nullable|numeric|min:0',
+            'ley_humedad_cierre' => 'nullable|numeric|min:0|max:100',
+            'ley_recuperacion_cierre' => 'nullable|numeric|min:0|max:100',
             'motivo' => 'nullable|string',
         ]);
 
@@ -258,6 +258,29 @@ class CierreLeyesController
             (bool) $request->input('con_valor_comercial'),
             $idEmpleado
         ));
+    }
+
+    public function actualizar_fecha_muestreo_lote(Request $request, int $idLote): JsonResponse
+    {
+        $validated = $request->validate([
+            'fecha_muestreo' => 'nullable|date',
+        ]);
+
+        $idEmpleado = $this->resolveIdEmpleado($request);
+        $fechaMuestreo = $validated['fecha_muestreo'] ?? null;
+
+        $resultado = CierreLeyesService::actualizar_fecha_muestreo_lote(
+            $idLote,
+            $fechaMuestreo !== null ? (string) $fechaMuestreo : null,
+            $idEmpleado
+        );
+
+        $status = ($resultado['success'] ?? false) === false
+            && str_contains((string) ($resultado['message'] ?? ''), 'no encontrado')
+            ? 404
+            : 200;
+
+        return response()->json($resultado, $status);
     }
 
     public function get_muestras_externas(): JsonResponse

@@ -5,14 +5,14 @@ namespace App\Models;
 use App\Shared\Enums\_Generic\ElementoQuimicoValorizacion;
 use Illuminate\Database\Eloquent\Model;
 
-class CondicionComercialPlanta extends Model
+class CondicionComercialCliente extends Model
 {
-    protected $table = 'condicion_comercial_planta';
+    protected $table = 'condicion_comercial_cliente';
 
     public $timestamps = false;
 
     protected $fillable = [
-        'id_planta',
+        'id_cliente',
         'elemento_quimico',
         'ley_inicio',
         'ley_fin',
@@ -20,9 +20,9 @@ class CondicionComercialPlanta extends Model
         'recuperacion',
         'consumo',
         'riesgo_comercial',
-        'observacion',
         'estado',
         'created_at',
+        'observacion',
     ];
 
     protected function casts(): array

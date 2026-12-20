@@ -4,31 +4,24 @@ namespace App\Modules\PlantasDestino\Services;
 
 use App\Modules\PlantasDestino\Data\PlantasDestinoData;
 use App\Shared\Responses\ApiResponse;
-use Illuminate\Support\Facades\DB;
 
 class PlantasDestinoService
 {
-    public static function get_plantas(): array
+    public static function get_plantas(?bool $para_venta_mineral = null): array
     {
-        $data = PlantasDestinoData::get_plantas();
+        $data = PlantasDestinoData::get_plantas(para_venta_mineral: $para_venta_mineral);
 
-        return ApiResponse::success($data, 'Plantas de destino obtenidas correctamente');
+        return ApiResponse::success($data, 'Clientes obtenidos correctamente');
     }
 
     /**
-     * Listar plantas activas en formato simplificado (id, ruc, razon_social) para dropdowns.
+     * Listar clientes activos en formato simplificado (id, ruc, razon_social, para_venta_mineral) para dropdowns.
      */
     public static function get_plantas_despachable(): array
     {
-        $sql = '
-        SELECT id, ruc, razon_social
-        FROM planta_destino
-        WHERE estado = :estado
-        ORDER BY razon_social ASC
-        ';
-        $rows = DB::select($sql, ['estado' => 'Activo']);
+        $rows = PlantasDestinoData::get_plantas_despachable();
 
-        return ApiResponse::success($rows, 'Plantas activas obtenidas correctamente');
+        return ApiResponse::success($rows, 'Clientes activos obtenidos correctamente');
     }
 
     public static function get_planta(int $id): array
@@ -46,16 +39,17 @@ class PlantasDestinoService
         string $razon_social,
         ?string $direccion,
         ?string $telefono,
-        ?string $correo
+        ?string $correo,
+        bool $para_venta_mineral = false
     ): array {
         if (PlantasDestinoData::existe_ruc($ruc)) {
-            return ApiResponse::error('El RUC ingresado ya está registrado para otra planta destino');
+            return ApiResponse::error('El RUC ingresado ya está registrado para otro cliente');
         }
 
-        $id = PlantasDestinoData::crear_planta($ruc, $razon_social, $direccion, $telefono, $correo);
+        $id = PlantasDestinoData::crear_planta($ruc, $razon_social, $direccion, $telefono, $correo, $para_venta_mineral);
         $nuevaPlanta = PlantasDestinoData::get_planta_by_id($id);
 
-        return ApiResponse::success($nuevaPlanta, 'Planta de destino registrada correctamente');
+        return ApiResponse::success($nuevaPlanta, 'Cliente registrado correctamente');
     }
 
     public static function editar_planta(
@@ -64,16 +58,17 @@ class PlantasDestinoService
         string $razon_social,
         ?string $direccion,
         ?string $telefono,
-        ?string $correo
+        ?string $correo,
+        ?bool $para_venta_mineral = null
     ): array {
         if (PlantasDestinoData::existe_ruc($ruc, $id)) {
-            return ApiResponse::error('El RUC ingresado ya está registrado para otra planta destino');
+            return ApiResponse::error('El RUC ingresado ya está registrado para otro cliente');
         }
 
-        PlantasDestinoData::editar_planta($id, $ruc, $razon_social, $direccion, $telefono, $correo);
+        PlantasDestinoData::editar_planta($id, $ruc, $razon_social, $direccion, $telefono, $correo, $para_venta_mineral);
         $updated = PlantasDestinoData::get_planta_by_id($id);
 
-        return ApiResponse::success($updated, 'Planta de destino editada correctamente');
+        return ApiResponse::success($updated, 'Cliente editado correctamente');
     }
 
     public static function cambiar_estado_planta(int $id, string $estado): array

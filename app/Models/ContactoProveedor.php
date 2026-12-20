@@ -23,5 +23,6 @@ class ContactoProveedor extends Model
         'dni',
         'telefono',
         'correo',
+        'created_at',
     ];
 }

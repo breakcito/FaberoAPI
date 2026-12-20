@@ -7,7 +7,10 @@ use App\Data\LotesMineralDisponiblesData;
 use App\Modules\RecepcionUnidades\Data\RecepcionUnidadesData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\EstadoPesaje;
+use App\Shared\Enums\_Generic\MotivoTraslado;
+use App\Shared\Enums\_Generic\Periodo;
 use App\Shared\Enums\ValorizacionCompra\EstadoValorizacionCompra;
+use App\Shared\Helpers\CorrelativoHelper;
 use Illuminate\Support\Facades\DB;
 
 class RecepcionMineralData
@@ -69,30 +72,31 @@ class RecepcionMineralData
     }
 
     /**
-     * Hidratar el contrato de guías y proveedores de una recepción.
+     * Hidratar el contrato de guías, proveedores y clientes de una recepción
+     * usando la tabla unificada `guia`.
      *
-     * Expone el modelo nuevo (`guias`, `proveedores`, `proveedor_principal`) y
-     * mantiene los campos legacy (`id_proveedor_minero`, `proveedor_razon_social`,
-     * `guia_remitente`, `guia_transportista`, `documentos_programacion`)
-     * derivados del proveedor principal y de su guía, para no romper a los
-     * consumidores que todavía los usan.
-     *
+     * @param  array<int, array<string, mixed>>  $guias
      * @param  array<int, array{id_proveedor: int, razon_social: string, ruc: ?string}>  $proveedores
+     * @param  array<int, array{id_cliente: int, razon_social: string, ruc: ?string}>  $clientes
      * @param  int|null  $idProveedorCarga  Proveedor de la carga (lote padre), que tiene prioridad sobre el principal de la recepción.
      */
-    private static function hidratar_contrato_guias(object $item, array $proveedores, ?int $idProveedorCarga = null): void
-    {
-        $guias = RecepcionUnidadesData::normalizar_guias($item->guias ?? null);
-
-        $item->guias = $guias;
+    private static function hidratar_contrato_guias(
+        object $item,
+        array $guias,
+        array $proveedores,
+        array $clientes = [],
+        ?int $idProveedorCarga = null
+    ): void {
+        $item->guias = array_values($guias);
         $item->proveedores = array_values($proveedores);
+        $item->clientes = array_values($clientes);
 
         $principal = $item->proveedores[0] ?? null;
         $item->id_proveedor_minero = $principal !== null ? $principal['id_proveedor'] : null;
         $item->proveedor_razon_social = $principal !== null ? $principal['razon_social'] : null;
         $item->proveedor_principal = $principal;
 
-        $guia = self::guia_por_prioridad($guias, $idProveedorCarga, $item->id_proveedor_minero);
+        $guia = self::guia_por_prioridad($item->guias, $idProveedorCarga, $item->id_proveedor_minero);
         $item->guia_remitente = ($guia['guia_remitente'] ?? '') !== '' ? $guia['guia_remitente'] : null;
         $item->guia_transportista = ($guia['guia_transportista'] ?? '') !== '' ? $guia['guia_transportista'] : null;
         $item->documentos_programacion = [
@@ -134,10 +138,14 @@ class RecepcionMineralData
             ru.estado_salida,
             ru.estado_pesaje,
             ru.id_sucursal AS id_sucursal,
-            ru.id_distribucion AS id_distribucion,
+            ru.id_despacho AS id_despacho,
+            ru.fecha_llegada_cliente,
+            ru.estado_despacho,
+            dsp.correlativo AS despacho_correlativo,
+            cli_dsp.razon_social AS despacho_cliente_nombre,
+            pg_dsp.direccion AS despacho_destino_direccion,
             ru.es_recepcion_ficticia,
             ru.es_programacion,
-            ru.guias,
             prp.id_proveedor_minero AS id_proveedor_minero,
             prr.razon_social AS proveedor_nombre_recepcion_unidad,
             ru.id_ticket_recepcion_unidades,
@@ -145,6 +153,9 @@ class RecepcionMineralData
         FROM
             recepcion_unidad ru
         '.self::join_proveedor_principal('ru').'
+        LEFT JOIN despacho dsp ON dsp.id = ru.id_despacho
+        LEFT JOIN cliente cli_dsp ON cli_dsp.id = dsp.id_cliente
+        LEFT JOIN punto_guia pg_dsp ON pg_dsp.id = dsp.id_punto_destino
         LEFT JOIN empleado emp_reg ON emp_reg.id = ru.id_empleado_recepcion
         LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
@@ -181,23 +192,26 @@ class RecepcionMineralData
         }
         $distribucionesPorRecepcion = self::get_distribucion_detalles_by_recepciones($despachoIds);
 
-        // Proveedores de la carga de cada unidad (modelo nuevo: tabla puente
-        // `proveedor_recepcion`). Una sola consulta para todas las recepciones.
-        $proveedoresPorRecepcion = RecepcionUnidadesData::get_proveedores_por_recepcion(
-            array_map(static fn ($r) => (int) $r->id, $results)
-        );
+        $idsRecepciones = array_map(static fn ($r) => (int) $r->id, $results);
+
+        // Proveedores, clientes, guías y lotes de cada unidad en batch (evita N+1).
+        $proveedoresPorRecepcion = RecepcionUnidadesData::get_proveedores_por_recepcion($idsRecepciones);
+        $clientesPorRecepcion = RecepcionUnidadesData::get_clientes_por_recepcion($idsRecepciones);
+        $guiasPorRecepcion = RecepcionUnidadesData::get_guias_por_recepcion($idsRecepciones, 'Entrada');
+        $lotesPorRecepcion = self::get_lotes_by_recepciones($idsRecepciones, $proveedoresPorRecepcion);
 
         foreach ($results as $item) {
             if (isset($item->evidencias)) {
                 $item->evidencias = json_decode($item->evidencias, true) ?? [];
             }
             $proveedores = $proveedoresPorRecepcion[(int) $item->id] ?? [];
-            self::hidratar_contrato_guias($item, $proveedores);
-            $item->id_distribucion = isset($item->id_distribucion) && $item->id_distribucion !== null
-                ? (int) $item->id_distribucion
+            $clientes = $clientesPorRecepcion[(int) $item->id] ?? [];
+            $guias = $guiasPorRecepcion[(int) $item->id] ?? [];
+            self::hidratar_contrato_guias($item, $guias, $proveedores, $clientes);
+            $item->id_despacho = isset($item->id_despacho) && $item->id_despacho !== null
+                ? (int) $item->id_despacho
                 : null;
-            // Obtener los lotes de esta recepción
-            $item->lotes = self::get_lotes_by_recepcion((int) $item->id, $proveedores);
+            $item->lotes = $lotesPorRecepcion[(int) $item->id] ?? [];
             // Adjuntar los detalles de distribución (vacío si no es despacho o no hay detalles)
             $item->distribucion_detalles = $distribucionesPorRecepcion[(int) $item->id] ?? [];
         }
@@ -222,7 +236,7 @@ class RecepcionMineralData
         $sql = "
             SELECT
                 ddt.id,
-                ddt.id_distribucion,
+                ddt.id_recepcion_unidad,
                 ddt.id_despacho_detalle,
                 ddt.numero_particion,
                 ddt.peso_tomado,
@@ -235,59 +249,137 @@ class RecepcionMineralData
                 ddt.peso_tara_confirmado,
                 ddt.peso_bruto_confirmado,
                 ddt.observaciones,
-                ru.id AS recepcion_unidad_id,
+                ddt.id_recepcion_unidad AS recepcion_unidad_id,
                 dd.id_lote_mineral AS detalle_id_lote_mineral,
                 dd.id_blending AS detalle_id_blending,
+                dd.peso_tomado AS despacho_detalle_peso_tomado,
+                dd.peso_actual AS despacho_detalle_peso_actual,
+                dd.codigo_preliminar AS codigo_preliminar,
                 lm.correlativo AS lote_correlativo,
                 lm.ley_humedad AS lote_ley_humedad,
                 b.correlativo AS blending_correlativo,
                 b.ley_humedad AS blending_ley_humedad,
                 pr.razon_social AS proveedor_razon_social,
                 tb.correlativo AS ticket_correlativo,
+                d.id AS id_despacho,
                 d.correlativo AS despacho_correlativo,
                 d.es_anulado AS despacho_es_anulado
             FROM distribucion_detalle ddt
-            INNER JOIN distribucion di ON di.id = ddt.id_distribucion
             INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
             INNER JOIN despacho d ON d.id = dd.id_despacho
-            INNER JOIN recepcion_unidad ru ON ru.id_distribucion = di.id
             LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
             LEFT JOIN blending b ON b.id = dd.id_blending
             LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
             LEFT JOIN ticket_balanza tb ON tb.id = ddt.id_ticket_balanza
-            WHERE ru.id IN ($placeholders)
-            ORDER BY ru.id, ddt.id ASC
+            WHERE ddt.id_recepcion_unidad IN ($placeholders)
+            ORDER BY ddt.id_recepcion_unidad, ddt.id ASC
         ";
         $rows = DB::select($sql, $idRecepcionesUnidad);
 
         foreach ($rows as $r) {
-            $r->id = (int) $r->id;
-            $r->id_distribucion = (int) $r->id_distribucion;
-            $r->id_despacho_detalle = (int) $r->id_despacho_detalle;
-            $r->numero_particion = $r->numero_particion !== null ? (int) $r->numero_particion : null;
-            $r->peso_tomado = (float) $r->peso_tomado;
-            $r->id_ticket_balanza = $r->id_ticket_balanza !== null ? (int) $r->id_ticket_balanza : null;
-            $r->peso_tara = $r->peso_tara !== null ? (float) $r->peso_tara : null;
-            $r->fecha_hora_peso_tara = $r->fecha_hora_peso_tara !== null ? (string) $r->fecha_hora_peso_tara : null;
-            $r->peso_bruto = $r->peso_bruto !== null ? (float) $r->peso_bruto : null;
-            $r->fecha_hora_peso_bruto = $r->fecha_hora_peso_bruto !== null ? (string) $r->fecha_hora_peso_bruto : null;
-            $r->peso_neto = $r->peso_neto !== null ? (float) $r->peso_neto : null;
-            $r->peso_tara_confirmado = (bool) $r->peso_tara_confirmado;
-            $r->peso_bruto_confirmado = (bool) $r->peso_bruto_confirmado;
-            $r->lote_ley_humedad = $r->lote_ley_humedad !== null ? (float) $r->lote_ley_humedad : null;
-            $r->blending_ley_humedad = $r->blending_ley_humedad !== null ? (float) $r->blending_ley_humedad : null;
-            $r->ticket_correlativo = $r->ticket_correlativo !== null ? (string) $r->ticket_correlativo : null;
-            $r->despacho_correlativo = $r->despacho_correlativo !== null ? (string) $r->despacho_correlativo : null;
-            $r->despacho_es_anulado = (bool) $r->despacho_es_anulado;
-            $r->detalle_id_lote_mineral = $r->detalle_id_lote_mineral !== null ? (int) $r->detalle_id_lote_mineral : null;
-            $r->detalle_id_blending = $r->detalle_id_blending !== null ? (int) $r->detalle_id_blending : null;
-            $r->observaciones = $r->observaciones !== null ? (string) $r->observaciones : null;
-            $r->recepcion_unidad_id = (int) $r->recepcion_unidad_id;
-
+            self::normalizar_distribucion_detalle($r);
             $out[$r->recepcion_unidad_id][] = $r;
         }
 
         return $out;
+    }
+
+    /**
+     * Obtener los detalles de distribución de una sola recepción de unidad.
+     *
+     * @return array<int, object>
+     */
+    public static function get_distribucion_detalles_by_recepcion(int $idRecepcionUnidad): array
+    {
+        return self::get_distribucion_detalles_by_recepciones([$idRecepcionUnidad])[$idRecepcionUnidad] ?? [];
+    }
+
+    /**
+     * Obtener un detalle de distribución específico por su ID.
+     */
+    public static function get_distribucion_detalle_by_id(int $idDetalle): ?object
+    {
+        $sql = '
+            SELECT
+                ddt.id,
+                ddt.id_recepcion_unidad,
+                ddt.id_despacho_detalle,
+                ddt.numero_particion,
+                ddt.peso_tomado,
+                ddt.id_ticket_balanza,
+                ddt.peso_tara,
+                ddt.fecha_hora_peso_tara,
+                ddt.peso_bruto,
+                ddt.fecha_hora_peso_bruto,
+                ddt.peso_neto,
+                ddt.peso_tara_confirmado,
+                ddt.peso_bruto_confirmado,
+                ddt.observaciones,
+                ddt.id_recepcion_unidad AS recepcion_unidad_id,
+                dd.id_lote_mineral AS detalle_id_lote_mineral,
+                dd.id_blending AS detalle_id_blending,
+                dd.peso_tomado AS despacho_detalle_peso_tomado,
+                dd.peso_actual AS despacho_detalle_peso_actual,
+                dd.codigo_preliminar AS codigo_preliminar,
+                lm.correlativo AS lote_correlativo,
+                lm.ley_humedad AS lote_ley_humedad,
+                b.correlativo AS blending_correlativo,
+                b.ley_humedad AS blending_ley_humedad,
+                pr.razon_social AS proveedor_razon_social,
+                tb.correlativo AS ticket_correlativo,
+                d.id AS id_despacho,
+                d.correlativo AS despacho_correlativo,
+                d.es_anulado AS despacho_es_anulado
+            FROM distribucion_detalle ddt
+            INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
+            INNER JOIN despacho d ON d.id = dd.id_despacho
+            LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
+            LEFT JOIN blending b ON b.id = dd.id_blending
+            LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
+            LEFT JOIN ticket_balanza tb ON tb.id = ddt.id_ticket_balanza
+            WHERE ddt.id = :id
+            LIMIT 1
+        ';
+        $row = DB::selectOne($sql, ['id' => $idDetalle]);
+        if (! $row) {
+            return null;
+        }
+        self::normalizar_distribucion_detalle($row);
+
+        return $row;
+    }
+
+    private static function normalizar_distribucion_detalle(object $r): void
+    {
+        $r->id = (int) $r->id;
+        $r->id_recepcion_unidad = (int) $r->id_recepcion_unidad;
+        $r->id_despacho = isset($r->id_despacho) && $r->id_despacho !== null ? (int) $r->id_despacho : null;
+        $r->id_despacho_detalle = (int) $r->id_despacho_detalle;
+        $r->numero_particion = $r->numero_particion !== null ? (int) $r->numero_particion : null;
+        $r->peso_tomado = (float) $r->peso_tomado;
+        $r->id_ticket_balanza = $r->id_ticket_balanza !== null ? (int) $r->id_ticket_balanza : null;
+        $r->peso_tara = $r->peso_tara !== null ? (float) $r->peso_tara : null;
+        $r->fecha_hora_peso_tara = $r->fecha_hora_peso_tara !== null ? (string) $r->fecha_hora_peso_tara : null;
+        $r->peso_bruto = $r->peso_bruto !== null ? (float) $r->peso_bruto : null;
+        $r->fecha_hora_peso_bruto = $r->fecha_hora_peso_bruto !== null ? (string) $r->fecha_hora_peso_bruto : null;
+        $r->peso_neto = $r->peso_neto !== null ? (float) $r->peso_neto : null;
+        $r->peso_tara_confirmado = (bool) $r->peso_tara_confirmado;
+        $r->peso_bruto_confirmado = (bool) $r->peso_bruto_confirmado;
+        $r->lote_ley_humedad = $r->lote_ley_humedad !== null ? (float) $r->lote_ley_humedad : null;
+        $r->blending_ley_humedad = $r->blending_ley_humedad !== null ? (float) $r->blending_ley_humedad : null;
+        $r->despacho_detalle_peso_tomado = isset($r->despacho_detalle_peso_tomado) && $r->despacho_detalle_peso_tomado !== null
+            ? (float) $r->despacho_detalle_peso_tomado
+            : null;
+        $r->despacho_detalle_peso_actual = isset($r->despacho_detalle_peso_actual) && $r->despacho_detalle_peso_actual !== null
+            ? (float) $r->despacho_detalle_peso_actual
+            : null;
+        $r->ticket_correlativo = $r->ticket_correlativo !== null ? (string) $r->ticket_correlativo : null;
+        $r->despacho_correlativo = $r->despacho_correlativo !== null ? (string) $r->despacho_correlativo : null;
+        $r->despacho_es_anulado = (bool) $r->despacho_es_anulado;
+        $r->detalle_id_lote_mineral = $r->detalle_id_lote_mineral !== null ? (int) $r->detalle_id_lote_mineral : null;
+        $r->detalle_id_blending = $r->detalle_id_blending !== null ? (int) $r->detalle_id_blending : null;
+        $r->observaciones = $r->observaciones !== null ? (string) $r->observaciones : null;
+        $r->recepcion_unidad_id = (int) $r->recepcion_unidad_id;
     }
 
     /**
@@ -311,8 +403,8 @@ class RecepcionMineralData
             pr.razon_social AS proveedor_nombre_recepcion,
             lm.id_empleado_registro,
             CONCAT(emp.nombre, " ", emp.apellido) AS empleado_registro_nombre,
-            lm.id_zona_origen,
-            zo.nombre AS zona_origen_nombre,
+            lm.id_punto_origen,
+            pg.direccion AS punto_origen_direccion,
             lm.correlativo,
             lm.numero_correlativo,
             lm.numero_contacto,
@@ -320,6 +412,10 @@ class RecepcionMineralData
             lm.tipo_mineral,
             lm.observaciones,
             lm.condicion_ingreso,
+            lm.fecha_muestreo,
+            lm.esta_validado,
+            lm.fecha_hora_validacion,
+            lm.esta_valorizado,
             lm.log_cambios,
             lm.evidencias,
             lm.peso_inicial,
@@ -353,7 +449,7 @@ class RecepcionMineralData
         LEFT JOIN empresa emp_tit ON emp_tit.id = lm.id_empresa
         LEFT JOIN proveedor p ON p.id = lm.id_proveedor_minero
         LEFT JOIN proveedor pr ON pr.id = COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero)
-        LEFT JOIN zona_origen zo ON zo.id = lm.id_zona_origen
+        LEFT JOIN punto_guia pg ON pg.id = lm.id_punto_origen
         LEFT JOIN vehiculo v_lote ON v_lote.id = ru.id_vehiculo
         LEFT JOIN empresa_transporte et_lote ON et_lote.id = ru.id_empresa_transporte
         LEFT JOIN tipo_vehiculo tv_lote ON tv_lote.id = ru.id_tipo_vehiculo
@@ -377,6 +473,9 @@ class RecepcionMineralData
                 ? (int) $item->id_proveedor_minero_recepcion
                 : null;
             $item->proveedores_recepcion = array_values($proveedores);
+            $item->id_punto_origen = $item->id_punto_origen !== null ? (int) $item->id_punto_origen : null;
+            $item->esta_validado = isset($item->esta_validado) ? (bool) $item->esta_validado : false;
+            $item->esta_valorizado = isset($item->esta_valorizado) ? (bool) $item->esta_valorizado : false;
             $item->peso_inicial = $item->peso_inicial !== null ? (float) $item->peso_inicial : null;
             $item->peso_final = $item->peso_final !== null ? (float) $item->peso_final : null;
             $item->peso_neto = $item->peso_neto !== null ? (float) $item->peso_neto : null;
@@ -397,6 +496,126 @@ class RecepcionMineralData
     }
 
     /**
+     * Obtener lotes de múltiples recepciones en una sola consulta (evita N+1).
+     *
+     * @param  array<int, int>  $recepcionUnidadIds
+     * @param  array<int, array<int, mixed>>  $proveedoresPorRecepcion
+     * @return array<int, array<int, object>>
+     */
+    public static function get_lotes_by_recepciones(array $recepcionUnidadIds, array $proveedoresPorRecepcion = []): array
+    {
+        $out = [];
+        if (empty($recepcionUnidadIds)) {
+            return $out;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($recepcionUnidadIds), '?'));
+        $sql = '
+        SELECT
+            lm.id,
+            lm.id_recepcion_unidad,
+            lm.id_empresa,
+            emp_tit.razon_social AS empresa_nombre,
+            lm.id_proveedor_minero,
+            p.razon_social AS proveedor_nombre,
+            p.telefono AS proveedor_telefono,
+            COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero) AS id_proveedor_minero_recepcion,
+            pr.razon_social AS proveedor_nombre_recepcion,
+            lm.id_empleado_registro,
+            CONCAT(emp.nombre, " ", emp.apellido) AS empleado_registro_nombre,
+            lm.id_punto_origen,
+            pg.direccion AS punto_origen_direccion,
+            lm.correlativo,
+            lm.numero_correlativo,
+            lm.numero_contacto,
+            lm.tipo_producto,
+            lm.tipo_mineral,
+            lm.observaciones,
+            lm.condicion_ingreso,
+            lm.fecha_muestreo,
+            lm.esta_validado,
+            lm.fecha_hora_validacion,
+            lm.esta_valorizado,
+            lm.log_cambios,
+            lm.evidencias,
+            lm.peso_inicial,
+            lm.fecha_hora_peso_inicial,
+            lm.peso_final,
+            lm.fecha_hora_peso_final,
+            lm.peso_neto,
+            lm.peso_actual,
+            lm.tiene_particion,
+            lm.particionado_desde_balanza,
+            lm.particion_finalizada,
+            lm.id_empleado_fin_particion,
+            lm.fecha_hora_fin_particion,
+            lm.estado,
+            ru.id_vehiculo,
+            v_lote.placa AS vehiculo_placa,
+            NULL AS vehiculo_serie,
+            ru.id_empresa_transporte,
+            et_lote.razon_social AS empresa_transporte_razon_social,
+            ru.id_tipo_vehiculo,
+            tv_lote.nombre AS tipo_vehiculo_nombre,
+            ru.id_conductor,
+            CONCAT(c_lote.nombre, " ", c_lote.apellido) AS conductor_nombre_completo,
+            c_lote.dni AS conductor_dni,
+            lm.created_at
+        FROM
+            lote_mineral lm
+        INNER JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
+        '.self::join_proveedor_principal('ru').'
+        INNER JOIN empleado emp ON emp.id = lm.id_empleado_registro
+        LEFT JOIN empresa emp_tit ON emp_tit.id = lm.id_empresa
+        LEFT JOIN proveedor p ON p.id = lm.id_proveedor_minero
+        LEFT JOIN proveedor pr ON pr.id = COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero)
+        LEFT JOIN punto_guia pg ON pg.id = lm.id_punto_origen
+        LEFT JOIN vehiculo v_lote ON v_lote.id = ru.id_vehiculo
+        LEFT JOIN empresa_transporte et_lote ON et_lote.id = ru.id_empresa_transporte
+        LEFT JOIN tipo_vehiculo tv_lote ON tv_lote.id = ru.id_tipo_vehiculo
+        LEFT JOIN conductor c_lote ON c_lote.id = ru.id_conductor
+        WHERE
+            lm.id_recepcion_unidad IN ('.$placeholders.')
+            AND (lm.estado IS NULL OR lm.estado != "Eliminado")
+        ORDER BY lm.id_recepcion_unidad ASC, lm.correlativo ASC
+        ';
+
+        $rows = DB::select($sql, array_values(array_map('intval', $recepcionUnidadIds)));
+        foreach ($rows as $item) {
+            $ruId = (int) $item->id_recepcion_unidad;
+            $proveedores = $proveedoresPorRecepcion[$ruId] ?? [];
+            if (isset($item->evidencias)) {
+                $item->evidencias = json_decode($item->evidencias, true) ?? [];
+            }
+            $item->id_empresa = $item->id_empresa !== null ? (int) $item->id_empresa : null;
+            $item->id_proveedor_minero_recepcion = $item->id_proveedor_minero_recepcion !== null
+                ? (int) $item->id_proveedor_minero_recepcion
+                : null;
+            $item->proveedores_recepcion = array_values($proveedores);
+            $item->id_punto_origen = $item->id_punto_origen !== null ? (int) $item->id_punto_origen : null;
+            $item->esta_validado = isset($item->esta_validado) ? (bool) $item->esta_validado : false;
+            $item->esta_valorizado = isset($item->esta_valorizado) ? (bool) $item->esta_valorizado : false;
+            $item->peso_inicial = $item->peso_inicial !== null ? (float) $item->peso_inicial : null;
+            $item->peso_final = $item->peso_final !== null ? (float) $item->peso_final : null;
+            $item->peso_neto = $item->peso_neto !== null ? (float) $item->peso_neto : null;
+            $item->peso_actual = $item->peso_actual !== null ? (float) $item->peso_actual : null;
+            $item->tiene_particion = $item->tiene_particion !== null ? (bool) $item->tiene_particion : false;
+            $item->particionado_desde_balanza = $item->particionado_desde_balanza !== null ? (bool) $item->particionado_desde_balanza : false;
+            $item->particion_finalizada = $item->particion_finalizada !== null ? (bool) $item->particion_finalizada : false;
+            $item->id_empleado_fin_particion = $item->id_empleado_fin_particion !== null ? (int) $item->id_empleado_fin_particion : null;
+            $item->fecha_hora_fin_particion = $item->fecha_hora_fin_particion !== null ? (string) $item->fecha_hora_fin_particion : null;
+            $item->id_vehiculo = $item->id_vehiculo !== null ? (int) $item->id_vehiculo : null;
+            $item->id_empresa_transporte = $item->id_empresa_transporte !== null ? (int) $item->id_empresa_transporte : null;
+            $item->id_tipo_vehiculo = $item->id_tipo_vehiculo !== null ? (int) $item->id_tipo_vehiculo : null;
+            $item->id_conductor = $item->id_conductor !== null ? (int) $item->id_conductor : null;
+            $item->log_cambios = isset($item->log_cambios) ? json_decode($item->log_cambios, true) ?? [] : [];
+            $out[$ruId][] = $item;
+        }
+
+        return $out;
+    }
+
+    /**
      * Obtener un lote específico por su ID
      */
     public static function get_lote_by_id(int $id)
@@ -414,8 +633,8 @@ class RecepcionMineralData
             pr.razon_social AS proveedor_nombre_recepcion,
             lm.id_empleado_registro,
             CONCAT(emp.nombre, " ", emp.apellido) AS empleado_registro_nombre,
-            lm.id_zona_origen,
-            zo.nombre AS zona_origen_nombre,
+            lm.id_punto_origen,
+            pg.direccion AS punto_origen_direccion,
             lm.correlativo,
             lm.numero_correlativo,
             lm.numero_contacto,
@@ -423,6 +642,10 @@ class RecepcionMineralData
             lm.tipo_mineral,
             lm.observaciones,
             lm.condicion_ingreso,
+            lm.fecha_muestreo,
+            lm.esta_validado,
+            lm.fecha_hora_validacion,
+            lm.esta_valorizado,
             lm.log_cambios,
             lm.evidencias,
             lm.peso_inicial,
@@ -457,7 +680,7 @@ class RecepcionMineralData
         LEFT JOIN empresa emp_tit ON emp_tit.id = lm.id_empresa
         LEFT JOIN proveedor p ON p.id = lm.id_proveedor_minero
         LEFT JOIN proveedor pr ON pr.id = COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero)
-        LEFT JOIN zona_origen zo ON zo.id = lm.id_zona_origen
+        LEFT JOIN punto_guia pg ON pg.id = lm.id_punto_origen
         LEFT JOIN vehiculo v_lote ON v_lote.id = ru.id_vehiculo
         LEFT JOIN empresa_transporte et_lote ON et_lote.id = ru.id_empresa_transporte
         LEFT JOIN tipo_vehiculo tv_lote ON tv_lote.id = ru.id_tipo_vehiculo
@@ -480,6 +703,9 @@ class RecepcionMineralData
             $item->proveedores_recepcion = $item->id_recepcion_unidad !== null
                 ? array_values(RecepcionUnidadesData::get_proveedores_recepcion((int) $item->id_recepcion_unidad))
                 : [];
+            $item->id_punto_origen = $item->id_punto_origen !== null ? (int) $item->id_punto_origen : null;
+            $item->esta_validado = isset($item->esta_validado) ? (bool) $item->esta_validado : false;
+            $item->esta_valorizado = isset($item->esta_valorizado) ? (bool) $item->esta_valorizado : false;
             $item->peso_inicial = $item->peso_inicial !== null ? (float) $item->peso_inicial : null;
             $item->peso_final = $item->peso_final !== null ? (float) $item->peso_final : null;
             $item->peso_neto = $item->peso_neto !== null ? (float) $item->peso_neto : null;
@@ -534,16 +760,23 @@ class RecepcionMineralData
             ru.estado_salida,
             ru.estado_pesaje,
             ru.id_sucursal AS id_sucursal,
-            ru.id_distribucion AS id_distribucion,
+            ru.id_despacho AS id_despacho,
+            ru.fecha_llegada_cliente,
+            ru.estado_despacho,
+            dsp.correlativo AS despacho_correlativo,
+            cli_dsp.razon_social AS despacho_cliente_nombre,
+            pg_dsp.direccion AS despacho_destino_direccion,
             ru.es_recepcion_ficticia,
             ru.es_programacion,
-            ru.guias,
             prp.id_proveedor_minero AS id_proveedor_minero,
             ru.id_ticket_recepcion_unidades,
             tru.correlativo AS ticket_correlativo
         FROM
             recepcion_unidad ru
         '.self::join_proveedor_principal('ru').'
+        LEFT JOIN despacho dsp ON dsp.id = ru.id_despacho
+        LEFT JOIN cliente cli_dsp ON cli_dsp.id = dsp.id_cliente
+        LEFT JOIN punto_guia pg_dsp ON pg_dsp.id = dsp.id_punto_destino
         LEFT JOIN empleado emp_reg ON emp_reg.id = ru.id_empleado_recepcion
         LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
@@ -562,14 +795,15 @@ class RecepcionMineralData
                 $item->evidencias = json_decode($item->evidencias, true) ?? [];
             }
             $proveedores = RecepcionUnidadesData::get_proveedores_recepcion($id);
-            self::hidratar_contrato_guias($item, $proveedores);
-            $item->id_distribucion = isset($item->id_distribucion) && $item->id_distribucion !== null
-                ? (int) $item->id_distribucion
+            $clientes = RecepcionUnidadesData::get_clientes_recepcion($id);
+            $guias = RecepcionUnidadesData::get_guias($id, 'Entrada');
+            self::hidratar_contrato_guias($item, $guias, $proveedores, $clientes);
+            $item->id_despacho = isset($item->id_despacho) && $item->id_despacho !== null
+                ? (int) $item->id_despacho
                 : null;
             $item->lotes = self::get_lotes_by_recepcion($id, $proveedores);
             if (($item->tipo_ingreso ?? null) === 'Despacho de Mineral') {
-                $detalles = self::get_distribucion_detalles_by_recepciones([$id]);
-                $item->distribucion_detalles = $detalles[$id] ?? [];
+                $item->distribucion_detalles = self::get_distribucion_detalles_by_recepcion($id);
             } else {
                 $item->distribucion_detalles = [];
             }
@@ -661,8 +895,8 @@ class RecepcionMineralData
             COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero) AS id_proveedor_minero_recepcion,
             pr.razon_social                            AS proveedor_nombre_recepcion,
 
-            zo.id                                      AS id_zona_origen,
-            zo.nombre                                  AS zona_origen_nombre,
+            pg.id                                      AS id_punto_origen,
+            pg.direccion                               AS punto_origen_direccion,
 
             ru.id_conductor,
             CONCAT(c.nombre, ' ', c.apellido)          AS conductor_nombre_completo,
@@ -691,7 +925,7 @@ class RecepcionMineralData
         LEFT JOIN tipo_vehiculo tv    ON tv.id = ru.id_tipo_vehiculo
         LEFT JOIN proveedor p        ON p.id = lm.id_proveedor_minero
         LEFT JOIN proveedor pr       ON pr.id = COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero)
-        LEFT JOIN zona_origen zo     ON zo.id = lm.id_zona_origen
+        LEFT JOIN punto_guia pg      ON pg.id = lm.id_punto_origen
         LEFT JOIN conductor c        ON c.id = ru.id_conductor
         LEFT JOIN empleado emp_reg   ON emp_reg.id = ru.id_empleado_recepcion
         WHERE lm.id_recepcion_unidad IS NOT NULL
@@ -749,7 +983,7 @@ class RecepcionMineralData
             'DISTRIBUCION_DETALLE'                     AS tipo_pesaje,
             CASE WHEN dd.id_lote_mineral IS NOT NULL THEN 'LOTE' ELSE 'BLENDING' END AS origen_tipo,
             ddt.id                                     AS id_distribucion_detalle,
-            d.id                                       AS id_distribucion,
+            NULL                                       AS id_distribucion,
             ds.id                                      AS id_despacho,
             dd.id                                      AS id_despacho_detalle,
             ds.correlativo                             AS despacho_correlativo,
@@ -770,7 +1004,7 @@ class RecepcionMineralData
             NULL                                       AS lote_condicion_ingreso,
             NULL                                       AS lote_evidencias,
             NULL                                       AS lote_log_cambios,
-            d.created_at                               AS lote_fecha_creacion,
+            ds.created_at                              AS lote_fecha_creacion,
             -- Aliases LOTE-style: el modal de edición los consume (peso_inicial/final).
             ddt.peso_tara                              AS peso_inicial,
             ddt.fecha_hora_peso_tara                   AS fecha_hora_peso_inicial,
@@ -783,7 +1017,7 @@ class RecepcionMineralData
             ddt.peso_tara                              AS peso_tara,
             ddt.fecha_hora_peso_tara                   AS fecha_hora_peso_tara,
             ddt.id_ticket_balanza,
-            COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, d.created_at) AS fecha_pesaje,
+            COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, ds.created_at) AS fecha_pesaje,
 
             ru.tipo_ingreso,
             ru.id                                      AS id_recepcion_unidad,
@@ -808,8 +1042,8 @@ class RecepcionMineralData
             COALESCE(prp.id_proveedor_minero, lm_origen.id_proveedor_minero) AS id_proveedor_minero_recepcion,
             pr.razon_social                            AS proveedor_nombre_recepcion,
 
-            zo_origen.id                               AS id_zona_origen,
-            zo_origen.nombre                           AS zona_origen_nombre,
+            pg_origen.id                               AS id_punto_origen,
+            pg_origen.direccion                        AS punto_origen_direccion,
 
             ru.id_conductor,
             CONCAT(c.nombre, ' ', c.apellido)          AS conductor_nombre_completo,
@@ -829,10 +1063,9 @@ class RecepcionMineralData
             CAST(NULL AS DECIMAL(20,4))                AS lote_peso_neto_total,
             CAST(NULL AS SIGNED)                       AS particiones_total
         FROM distribucion_detalle ddt
-        INNER JOIN distribucion d            ON d.id  = ddt.id_distribucion
-        INNER JOIN despacho ds               ON ds.id = d.id_despacho
+        INNER JOIN recepcion_unidad ru       ON ru.id = ddt.id_recepcion_unidad
         INNER JOIN despacho_detalle dd       ON dd.id = ddt.id_despacho_detalle
-        INNER JOIN recepcion_unidad ru       ON ru.id_distribucion = d.id
+        INNER JOIN despacho ds               ON ds.id = dd.id_despacho
         ".self::join_proveedor_principal('ru')."
         LEFT JOIN vehiculo v                 ON v.id = ru.id_vehiculo
         LEFT JOIN vehiculo vc                ON vc.id = ru.id_vehiculo_carreta
@@ -842,7 +1075,7 @@ class RecepcionMineralData
         LEFT JOIN blending b_origen          ON b_origen.id = dd.id_blending
         LEFT JOIN proveedor p_origen         ON p_origen.id = lm_origen.id_proveedor_minero
         LEFT JOIN proveedor pr               ON pr.id = COALESCE(prp.id_proveedor_minero, lm_origen.id_proveedor_minero)
-        LEFT JOIN zona_origen zo_origen      ON zo_origen.id = lm_origen.id_zona_origen
+        LEFT JOIN punto_guia pg_origen       ON pg_origen.id = lm_origen.id_punto_origen
         LEFT JOIN conductor c                ON c.id = ru.id_conductor
         LEFT JOIN empleado emp_reg           ON emp_reg.id = ru.id_empleado_recepcion
         WHERE ru.id_sucursal = :id_sucursal_b
@@ -858,11 +1091,11 @@ class RecepcionMineralData
         ];
 
         if (! empty($filters['fecha_inicio'])) {
-            $sqlB .= ' AND DATE(COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, d.created_at)) >= :fecha_inicio_b';
+            $sqlB .= ' AND DATE(COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, ds.created_at)) >= :fecha_inicio_b';
             $paramsB['fecha_inicio_b'] = $filters['fecha_inicio'];
         }
         if (! empty($filters['fecha_fin'])) {
-            $sqlB .= ' AND DATE(COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, d.created_at)) <= :fecha_fin_b';
+            $sqlB .= ' AND DATE(COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, ds.created_at)) <= :fecha_fin_b';
             $paramsB['fecha_fin_b'] = $filters['fecha_fin'];
         }
         if (! empty($filters['tipo_ingreso']) && $filters['tipo_ingreso'] === 'Recepción de Mineral') {
@@ -951,8 +1184,8 @@ class RecepcionMineralData
             prov.razon_social                             AS proveedor_razon_social,
             COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero) AS id_proveedor_minero_recepcion,
             pr.razon_social                               AS proveedor_nombre_recepcion,
-            zo.id                                         AS id_zona_origen,
-            zo.nombre                                     AS zona_origen_nombre,
+            pg.id                                         AS id_punto_origen,
+            pg.direccion                                  AS punto_origen_direccion,
             ru.id_conductor,
             CONCAT(c.nombre, ' ', c.apellido)             AS conductor_nombre_completo,
             c.dni                                         AS conductor_dni,
@@ -989,7 +1222,7 @@ class RecepcionMineralData
         LEFT JOIN tipo_vehiculo tv    ON tv.id = ru.id_tipo_vehiculo
         LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
         LEFT JOIN proveedor pr        ON pr.id = COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero)
-        LEFT JOIN zona_origen zo      ON zo.id = lm.id_zona_origen
+        LEFT JOIN punto_guia pg       ON pg.id = lm.id_punto_origen
         LEFT JOIN conductor c         ON c.id = ru.id_conductor
         LEFT JOIN empleado emp_reg    ON emp_reg.id = ru.id_empleado_recepcion
         WHERE p.estado = 'Activo'
@@ -1067,6 +1300,9 @@ class RecepcionMineralData
             }
 
             // Casteos numéricos
+            $item->id_punto_origen = $item->id_punto_origen !== null ? (int) $item->id_punto_origen : null;
+            $item->esta_validado = isset($item->esta_validado) ? (bool) $item->esta_validado : false;
+            $item->esta_valorizado = isset($item->esta_valorizado) ? (bool) $item->esta_valorizado : false;
             $item->peso_inicial = $item->peso_inicial !== null ? (float) $item->peso_inicial : null;
             $item->peso_final = $item->peso_final !== null ? (float) $item->peso_final : null;
             $item->peso_neto = $item->peso_neto !== null ? (float) $item->peso_neto : null;
@@ -1078,7 +1314,8 @@ class RecepcionMineralData
             $item->id_ticket_balanza = $item->id_ticket_balanza !== null ? (int) $item->id_ticket_balanza : null;
             $item->id_despacho = $item->id_despacho !== null ? (int) $item->id_despacho : null;
             $item->id_despacho_detalle = $item->id_despacho_detalle !== null ? (int) $item->id_despacho_detalle : null;
-            $item->id_distribucion = $item->id_distribucion !== null ? (int) $item->id_distribucion : null;
+            $item->id_distribucion = null;
+            $item->id_punto_origen = $item->id_punto_origen !== null ? (int) $item->id_punto_origen : null;
             $item->id_distribucion_detalle = $item->id_distribucion_detalle !== null ? (int) $item->id_distribucion_detalle : null;
             $item->id_lote_origen = $item->id_lote_origen !== null ? (int) $item->id_lote_origen : null;
             $item->id_blending_origen = $item->id_blending_origen !== null ? (int) $item->id_blending_origen : null;
@@ -1093,11 +1330,8 @@ class RecepcionMineralData
     }
 
     /**
-     * Valorización viva (Propuesta o Aprobado) que referencia un lote mineral,
-     * ya sea directamente o a través de una de sus particiones.
-     *
-     * El COALESCE resuelve al LOTE PADRE cuando lo valorizado fue una partición,
-     * de modo que el bloqueo alcanza a todo el lote (padre + particiones).
+     * Valorización viva (Propuesta o Aprobado) que referencia directamente un
+     * lote mineral en `valorizacion_compramineral_detalle.id_lote_mineral`.
      */
     public static function get_valorizacion_viva_por_lote(int $idLoteMineral): ?array
     {
@@ -1105,9 +1339,7 @@ class RecepcionMineralData
             'SELECT vc.id, vc.correlativo, vc.estado, vcd.elemento_quimico
                FROM valorizacion_compramineral_detalle vcd
                INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
-               INNER JOIN lote_guia lg ON lg.id = vcd.id_lote_guia
-               LEFT JOIN particion_lote_mineral plm ON plm.id = lg.id_particion_lote_mineral
-              WHERE COALESCE(lg.id_lote_mineral, plm.id_lote_mineral) = :id_lote
+              WHERE vcd.id_lote_mineral = :id_lote
                 AND vc.estado IN (:estado_propuesta, :estado_aprobado)
               ORDER BY vc.id DESC
               LIMIT 1',
@@ -1147,13 +1379,11 @@ class RecepcionMineralData
         }
 
         $rows = DB::select(
-            'SELECT COALESCE(lg.id_lote_mineral, plm.id_lote_mineral) AS id_lote,
+            'SELECT vcd.id_lote_mineral AS id_lote,
                     vc.id, vc.correlativo, vc.estado, vcd.elemento_quimico
                FROM valorizacion_compramineral_detalle vcd
                INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
-               INNER JOIN lote_guia lg ON lg.id = vcd.id_lote_guia
-               LEFT JOIN particion_lote_mineral plm ON plm.id = lg.id_particion_lote_mineral
-              WHERE COALESCE(lg.id_lote_mineral, plm.id_lote_mineral) IN ('.implode(', ', $placeholders).')
+              WHERE vcd.id_lote_mineral IN ('.implode(', ', $placeholders).')
                 AND vc.estado IN (:estado_propuesta, :estado_aprobado)
               ORDER BY vc.id DESC',
             $params
@@ -1295,7 +1525,7 @@ class RecepcionMineralData
             dep_cori.nombre            AS departamento_concesion,
             prv_cori.nombre            AS provincia_concesion,
             dis_cori.nombre            AS distrito_concesion,
-            zo.nombre AS zona_origen_nombre,
+            pg.direccion               AS punto_origen_direccion,
 
             -- observaciones
             COALESCE(ddt.observaciones, lot.observaciones) AS observaciones,
@@ -1309,9 +1539,9 @@ class RecepcionMineralData
             COALESCE(ddt.fecha_hora_peso_tara, lot.fecha_hora_peso_final) AS fecha_hora_peso_tara,
             COALESCE(ddt.peso_neto, lot.peso_neto) AS peso_neto,
 
-            -- Datos de distribución (última distribución activa del lote)
+            -- Datos de despacho (último despacho activo del lote)
             desp_info.despacho_correlativo AS despacho_correlativo,
-            desp_info.planta_destino_nombre AS planta_destino_nombre,
+            desp_info.cliente_nombre AS planta_destino_nombre,
 
             -- operador
             CONCAT(COALESCE(eml.apellido, ''), ' ', COALESCE(eml.nombre, '')) AS operador,
@@ -1321,34 +1551,32 @@ class RecepcionMineralData
         FROM lote_mineral lot
         LEFT JOIN ticket_balanza tb ON tb.id = lot.id_ticket_balanza
         LEFT JOIN lote_guia ltg ON ltg.id_lote_mineral = lot.id
-        LEFT JOIN guia_primer_tramo gui ON gui.id = ltg.id_guia_primer_tramo
+        LEFT JOIN guia gui ON gui.id = ltg.id_guia
         LEFT JOIN recepcion_unidad rec ON rec.id = lot.id_recepcion_unidad
-        LEFT JOIN vehiculo vh ON vh.id = COALESCE(gui.id_vehiculo, rec.id_vehiculo)
-        LEFT JOIN proveedor pr ON pr.id = COALESCE(gui.id_proveedor, lot.id_proveedor_minero)
-        LEFT JOIN conductor cnd ON cnd.id = COALESCE(gui.id_conductor, rec.id_conductor)
-        LEFT JOIN empresa_transporte emp ON emp.id = COALESCE(gui.id_empresa_transporte, rec.id_empresa_transporte)
-        LEFT JOIN sucursal sc ON sc.id = COALESCE(gui.id_sucursal, rec.id_sucursal)
+        LEFT JOIN vehiculo vh ON vh.id = rec.id_vehiculo
+        LEFT JOIN proveedor pr ON pr.id = COALESCE(gui.id_proveedor_emisor, lot.id_proveedor_minero)
+        LEFT JOIN conductor cnd ON cnd.id = rec.id_conductor
+        LEFT JOIN empresa_transporte emp ON emp.id = rec.id_empresa_transporte
+        LEFT JOIN sucursal sc ON sc.id = rec.id_sucursal
         LEFT JOIN departamento dep_sc ON dep_sc.id = sc.id_departamento
         LEFT JOIN provincia prv_sc ON prv_sc.id = sc.id_provincia
         LEFT JOIN distrito dis_sc ON dis_sc.id = sc.id_distrito
-            LEFT JOIN concesion_proveedor cp
-                ON cp.id_proveedor = pr.id
-            LEFT JOIN concesion cns_origen
-                ON cns_origen.id = COALESCE(
-                    gui.id_concesion,
-                    (
-                        SELECT cp2.id_concesion
-                        FROM concesion_proveedor cp2
-                        WHERE cp2.id_proveedor = pr.id
-                        ORDER BY cp2.id ASC
-                        LIMIT 1
-                    )
+        LEFT JOIN concesion cns_origen
+            ON cns_origen.id = COALESCE(
+                gui.id_concesion,
+                (
+                    SELECT cp2.id_concesion
+                    FROM concesion_proveedor cp2
+                    WHERE cp2.id_proveedor = pr.id
+                    ORDER BY cp2.id ASC
+                    LIMIT 1
                 )
-            LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
-            LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
-            LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
-            LEFT JOIN zona_origen zo ON zo.id = lot.id_zona_origen
-        -- Último pesaje con ticket del lote (de distribución si existe)
+            )
+        LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
+        LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
+        LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
+        LEFT JOIN punto_guia pg ON pg.id = lot.id_punto_origen
+        -- Último pesaje con ticket del lote (de despacho si existe)
         LEFT JOIN (
             SELECT dd.id_lote_mineral, ddt.peso_tara, ddt.fecha_hora_peso_tara, ddt.peso_bruto, ddt.fecha_hora_peso_bruto, ddt.peso_neto, ddt.observaciones
             FROM distribucion_detalle ddt
@@ -1357,23 +1585,21 @@ class RecepcionMineralData
             ORDER BY ddt.id DESC
             LIMIT 1
         ) ddt ON ddt.id_lote_mineral = lot.id
-        -- Última distribución activa del lote (para contexto de despacho)
+        -- Último despacho activo del lote
         LEFT JOIN (
             SELECT
                 dd.id_lote_mineral,
                 d.correlativo AS despacho_correlativo,
-                pd.razon_social AS planta_destino_nombre
+                cli.razon_social AS cliente_nombre
             FROM distribucion_detalle ddt
             INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
-            INNER JOIN distribucion di ON di.id = ddt.id_distribucion
-            INNER JOIN despacho d ON d.id = di.id_despacho
-            LEFT JOIN planta_destino pd ON pd.id = d.id_planta_destino
+            INNER JOIN despacho d ON d.id = dd.id_despacho
+            LEFT JOIN cliente cli ON cli.id = d.id_cliente
             WHERE dd.id_lote_mineral = ?
-            ORDER BY di.created_at DESC, ddt.id DESC
+            ORDER BY d.created_at DESC, ddt.id DESC
             LIMIT 1
         ) desp_info ON desp_info.id_lote_mineral = lot.id
-        -- Unidad del despacho (cuando el pesaje fue vía distribución): lleva la placa,
-        -- transportista y conductor que el usuario ingresó al pesar, no los del lote original.
+        -- Unidad del despacho (cuando el pesaje fue vía distribucion_detalle)
         LEFT JOIN (
             SELECT
                 dd.id_lote_mineral,
@@ -1382,9 +1608,8 @@ class RecepcionMineralData
                 ru_unidad.id_empresa_transporte AS unidad_emp_trans_id,
                 ru_unidad.id_conductor AS unidad_conductor_id
             FROM distribucion_detalle ddt_unidad
-            INNER JOIN distribucion di_unidad ON di_unidad.id = ddt_unidad.id_distribucion
             INNER JOIN despacho_detalle dd ON dd.id = ddt_unidad.id_despacho_detalle
-            INNER JOIN recepcion_unidad ru_unidad ON ru_unidad.id_distribucion = di_unidad.id
+            INNER JOIN recepcion_unidad ru_unidad ON ru_unidad.id = ddt_unidad.id_recepcion_unidad
             WHERE dd.id_lote_mineral = ?
               AND ddt_unidad.id_ticket_balanza IS NOT NULL
             ORDER BY ddt_unidad.id DESC
@@ -1429,7 +1654,7 @@ class RecepcionMineralData
         $sql = "
         SELECT
             ddt.id AS id_distribucion_detalle,
-            di.id AS id_distribucion,
+            ddt.id_recepcion_unidad AS id_recepcion_unidad,
 
             COALESCE(lm.id, b.id)                    AS id_lote,
             COALESCE(lm.correlativo, b.correlativo)  AS correlativo,
@@ -1456,18 +1681,25 @@ class RecepcionMineralData
 
             CASE WHEN gui.sin_guia_transportista = 1 OR gui.guia_transportista IS NULL OR gui.guia_transportista = '' THEN NULL ELSE gui.guia_transportista END AS guia_transporte,
 
+            -- En DESPACHO: origen = dirección de la sucursal; destino = punto_guia del despacho.
             sc.nombre AS nombre_sucursal,
             sc.direccion AS direccion_sucursal,
+            sc.direccion AS origen_direccion,
             dep_sc.nombre AS departamento_sucursal,
             prv_sc.nombre AS provincia_sucursal,
             dis_sc.nombre AS distrito_sucursal,
+
+            pg_dest.direccion AS destino_direccion,
+            dep_dest.nombre AS departamento_destino,
+            prv_dest.nombre AS provincia_destino,
+            dis_dest.nombre AS distrito_destino,
 
             cns_origen.nombre          AS nombre_concesion,
             cns_origen.codigo_reinfo   AS codigo_reinfo_concesion,
             dep_cori.nombre            AS departamento_concesion,
             prv_cori.nombre            AS provincia_concesion,
             dis_cori.nombre            AS distrito_concesion,
-            zo.nombre AS zona_origen_nombre,
+            pg_origen.direccion        AS punto_origen_direccion,
 
             ddt.observaciones AS observaciones,
             NULL AS observacion_peso_inicial,
@@ -1479,8 +1711,11 @@ class RecepcionMineralData
             ddt.fecha_hora_peso_tara,
             ddt.peso_neto,
 
+            1 AS es_despacho,
             d.correlativo AS despacho_correlativo,
-            pd.razon_social AS planta_destino_nombre,
+            cli.razon_social AS planta_destino_nombre,
+            cli.razon_social AS cliente_nombre,
+            cli.ruc AS cliente_ruc,
 
             CONCAT(COALESCE(eml.apellido, ''), ' ', COALESCE(eml.nombre, '')) AS operador,
             eml.dni AS dni_operador,
@@ -1490,24 +1725,26 @@ class RecepcionMineralData
 
         FROM distribucion_detalle ddt
         INNER JOIN ticket_balanza tb ON tb.id = ddt.id_ticket_balanza
+        INNER JOIN recepcion_unidad rec ON rec.id = ddt.id_recepcion_unidad
         INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
+        INNER JOIN despacho d ON d.id = dd.id_despacho
+        LEFT JOIN cliente cli ON cli.id = d.id_cliente
+        LEFT JOIN punto_guia pg_dest ON pg_dest.id = d.id_punto_destino
+        LEFT JOIN departamento dep_dest ON dep_dest.id = pg_dest.id_departamento
+        LEFT JOIN provincia prv_dest ON prv_dest.id = pg_dest.id_provincia
+        LEFT JOIN distrito dis_dest ON dis_dest.id = pg_dest.id_distrito
         LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
         LEFT JOIN blending b ON b.id = dd.id_blending
         LEFT JOIN lote_guia ltg ON ltg.id_lote_mineral = lm.id
-        LEFT JOIN guia_primer_tramo gui ON gui.id = ltg.id_guia_primer_tramo
-        INNER JOIN distribucion di ON di.id = ddt.id_distribucion
-        INNER JOIN despacho d ON d.id = di.id_despacho
-        LEFT JOIN planta_destino pd ON pd.id = d.id_planta_destino
-        INNER JOIN recepcion_unidad rec ON rec.id_distribucion = di.id
+        LEFT JOIN guia gui ON gui.id = ltg.id_guia
         LEFT JOIN vehiculo veh ON veh.id = rec.id_vehiculo
-        LEFT JOIN proveedor pr ON pr.id = COALESCE(gui.id_proveedor, lm.id_proveedor_minero)
-        LEFT JOIN conductor cnd ON cnd.id = COALESCE(gui.id_conductor, rec.id_conductor)
-        LEFT JOIN empresa_transporte emp ON emp.id = COALESCE(gui.id_empresa_transporte, rec.id_empresa_transporte)
-        LEFT JOIN sucursal sc ON sc.id = COALESCE(gui.id_sucursal, rec.id_sucursal)
+        LEFT JOIN proveedor pr ON pr.id = COALESCE(gui.id_proveedor_emisor, lm.id_proveedor_minero)
+        LEFT JOIN conductor cnd ON cnd.id = rec.id_conductor
+        LEFT JOIN empresa_transporte emp ON emp.id = rec.id_empresa_transporte
+        LEFT JOIN sucursal sc ON sc.id = rec.id_sucursal
         LEFT JOIN departamento dep_sc ON dep_sc.id = sc.id_departamento
         LEFT JOIN provincia prv_sc ON prv_sc.id = sc.id_provincia
         LEFT JOIN distrito dis_sc ON dis_sc.id = sc.id_distrito
-        LEFT JOIN concesion_proveedor cp ON cp.id_proveedor = pr.id
         LEFT JOIN concesion cns_origen ON cns_origen.id = COALESCE(
             gui.id_concesion,
             (
@@ -1521,7 +1758,7 @@ class RecepcionMineralData
         LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
         LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
         LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
-        LEFT JOIN zona_origen zo ON zo.id = lm.id_zona_origen
+        LEFT JOIN punto_guia pg_origen ON pg_origen.id = lm.id_punto_origen
         LEFT JOIN empleado eml ON eml.id = rec.id_empleado_recepcion
         LEFT JOIN cargo cr ON cr.id = eml.id_cargo
         WHERE ddt.id = ?
@@ -1533,17 +1770,23 @@ class RecepcionMineralData
             $item->peso_bruto = $item->peso_bruto !== null ? (float) $item->peso_bruto : null;
             $item->peso_tara = $item->peso_tara !== null ? (float) $item->peso_tara : null;
             $item->peso_neto = $item->peso_neto !== null ? (float) $item->peso_neto : null;
+            $item->es_despacho = true;
             $item->despacho_correlativo = $item->despacho_correlativo !== null ? (string) $item->despacho_correlativo : null;
             $item->planta_destino_nombre = $item->planta_destino_nombre !== null ? (string) $item->planta_destino_nombre : null;
 
-            // Ticket de DESPACHO: la guía es la del SEGUNDO TRAMO de la
-            // distribución (la que acompaña al embarque a la planta destino).
+            // Ticket de DESPACHO: la guía de salida asociada a la unidad de recepción.
             if ($item->id_lote !== null) {
                 GuiasData::aplicar_guia_despacho(
                     $item,
                     (int) $item->id_lote,
-                    (int) $item->id_distribucion
+                    (int) $item->id_recepcion_unidad
                 );
+            } else {
+                $guiaSalida = GuiasData::get_guia_por_recepcion((int) $item->id_recepcion_unidad, 'Salida');
+                $item->guia_remision = $guiaSalida['guia_remitente'] ?? null;
+                $item->guia_transporte = ($guiaSalida && ! $guiaSalida['sin_guia_transportista'])
+                    ? $guiaSalida['guia_transportista']
+                    : null;
             }
 
             return (array) $item;
@@ -1583,8 +1826,8 @@ class RecepcionMineralData
             -- Campos heredados del lote padre (para que el modal los muestre sin fetch extra)
             lm.id_proveedor_minero AS lote_id_proveedor_minero,
             pr.razon_social AS lote_proveedor_nombre,
-            lm.id_zona_origen AS lote_id_zona_origen,
-            zo.nombre AS lote_zona_origen_nombre,
+            lm.id_punto_origen AS lote_id_punto_origen,
+            pg.direccion AS lote_punto_origen_direccion,
             lm.numero_contacto AS lote_numero_contacto,
             lm.tipo_producto AS lote_tipo_producto,
             lm.tipo_mineral AS lote_tipo_mineral,
@@ -1596,7 +1839,7 @@ class RecepcionMineralData
         LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN lote_mineral lm ON lm.id = p.id_lote_mineral
         LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
-        LEFT JOIN zona_origen zo ON zo.id = lm.id_zona_origen
+        LEFT JOIN punto_guia pg ON pg.id = lm.id_punto_origen
         WHERE p.id_lote_mineral = :id_lote
           AND p.estado = "Activo"
         ORDER BY p.particion ASC
@@ -1625,8 +1868,8 @@ class RecepcionMineralData
             // Aplanar campos heredados del padre en el mismo objeto para que la UI los use directo.
             $r->id_proveedor_minero = $r->lote_id_proveedor_minero !== null ? (int) $r->lote_id_proveedor_minero : null;
             $r->proveedor_nombre = $r->lote_proveedor_nombre !== null ? (string) $r->lote_proveedor_nombre : null;
-            $r->id_zona_origen = $r->lote_id_zona_origen !== null ? (int) $r->lote_id_zona_origen : null;
-            $r->zona_origen_nombre = $r->lote_zona_origen_nombre !== null ? (string) $r->lote_zona_origen_nombre : null;
+            $r->id_punto_origen = $r->lote_id_punto_origen !== null ? (int) $r->lote_id_punto_origen : null;
+            $r->punto_origen_direccion = $r->lote_punto_origen_direccion !== null ? (string) $r->lote_punto_origen_direccion : null;
             $r->numero_contacto = $r->lote_numero_contacto !== null ? (string) $r->lote_numero_contacto : null;
             $r->tipo_producto = $r->lote_tipo_producto !== null ? (string) $r->lote_tipo_producto : null;
             $r->tipo_mineral = $r->lote_tipo_mineral !== null ? (string) $r->lote_tipo_mineral : null;
@@ -1715,8 +1958,8 @@ class RecepcionMineralData
             -- Datos heredados del lote padre (para hidratar el modal)
             lm.id_proveedor_minero,
             lm.proveedor_legacy AS proveedor_nombre,
-            lm.id_zona_origen,
-            lm.zona_origen_legacy AS zona_origen_nombre,
+            lm.id_punto_origen,
+            lm.punto_origen_direccion,
             lm.numero_contacto,
             lm.tipo_producto,
             lm.tipo_mineral,
@@ -1726,11 +1969,11 @@ class RecepcionMineralData
         LEFT JOIN (
             SELECT
                 l.id, l.id_proveedor_minero, p.razon_social AS proveedor_legacy,
-                l.id_zona_origen, z.nombre AS zona_origen_legacy,
+                l.id_punto_origen, pg.direccion AS punto_origen_direccion,
                 l.numero_contacto, l.tipo_producto, l.tipo_mineral, l.observaciones
             FROM lote_mineral l
             LEFT JOIN proveedor p ON p.id = l.id_proveedor_minero
-            LEFT JOIN zona_origen z ON z.id = l.id_zona_origen
+            LEFT JOIN punto_guia pg ON pg.id = l.id_punto_origen
         ) lm ON lm.id = p.id_lote_mineral
         WHERE p.id = :id
         LIMIT 1
@@ -1751,7 +1994,7 @@ class RecepcionMineralData
         $item->es_bloqueado = (bool) $item->es_bloqueado;
         $item->esta_validado = (bool) $item->esta_validado;
         $item->id_proveedor_minero = $item->id_proveedor_minero !== null ? (int) $item->id_proveedor_minero : null;
-        $item->id_zona_origen = $item->id_zona_origen !== null ? (int) $item->id_zona_origen : null;
+        $item->id_punto_origen = $item->id_punto_origen !== null ? (int) $item->id_punto_origen : null;
         $item->ticket_correlativo = $item->ticket_correlativo !== null ? (string) $item->ticket_correlativo : null;
         $item->observaciones = isset($item->observaciones) && $item->observaciones !== null ? (string) $item->observaciones : null;
         if (isset($item->evidencias) && is_string($item->evidencias)) {
@@ -1821,7 +2064,7 @@ class RecepcionMineralData
             dep_cori.nombre            AS departamento_concesion,
             prv_cori.nombre            AS provincia_concesion,
             dis_cori.nombre            AS distrito_concesion,
-            zo.nombre AS zona_origen_nombre,
+            pg.direccion               AS punto_origen_direccion,
 
             lot.observaciones AS observaciones,
             NULL AS observacion_peso_inicial,
@@ -1843,14 +2086,14 @@ class RecepcionMineralData
         INNER JOIN lote_mineral lot ON lot.id = plm.id_lote_mineral
         LEFT JOIN ticket_balanza tb ON tb.id = plm.id_ticket_balanza
         LEFT JOIN lote_guia ltg ON ltg.id_lote_mineral = lot.id
-        LEFT JOIN guia_primer_tramo gui ON gui.id = ltg.id_guia_primer_tramo
+        LEFT JOIN guia gui ON gui.id = ltg.id_guia
         LEFT JOIN recepcion_unidad rec ON rec.id = plm.id_recepcion_unidad
         ".self::join_proveedor_principal('rec').'
-        LEFT JOIN vehiculo vh ON vh.id = COALESCE(rec.id_vehiculo, gui.id_vehiculo)
-        LEFT JOIN proveedor pr ON pr.id = COALESCE(lot.id_proveedor_minero, gui.id_proveedor, prp.id_proveedor_minero)
-        LEFT JOIN conductor cnd ON cnd.id = COALESCE(rec.id_conductor, gui.id_conductor)
-        LEFT JOIN empresa_transporte emp ON emp.id = COALESCE(rec.id_empresa_transporte, gui.id_empresa_transporte)
-        LEFT JOIN sucursal sc ON sc.id = COALESCE(rec.id_sucursal, gui.id_sucursal)
+        LEFT JOIN vehiculo vh ON vh.id = rec.id_vehiculo
+        LEFT JOIN proveedor pr ON pr.id = COALESCE(lot.id_proveedor_minero, gui.id_proveedor_emisor, prp.id_proveedor_minero)
+        LEFT JOIN conductor cnd ON cnd.id = rec.id_conductor
+        LEFT JOIN empresa_transporte emp ON emp.id = rec.id_empresa_transporte
+        LEFT JOIN sucursal sc ON sc.id = rec.id_sucursal
         LEFT JOIN departamento dep_sc ON dep_sc.id = sc.id_departamento
         LEFT JOIN provincia prv_sc ON prv_sc.id = sc.id_provincia
         LEFT JOIN distrito dis_sc ON dis_sc.id = sc.id_distrito
@@ -1858,7 +2101,7 @@ class RecepcionMineralData
         LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
         LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
         LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
-        LEFT JOIN zona_origen zo ON zo.id = lot.id_zona_origen
+        LEFT JOIN punto_guia pg ON pg.id = lot.id_punto_origen
         LEFT JOIN empleado eml ON eml.id = rec.id_empleado_recepcion
         LEFT JOIN cargo cr ON cr.id = eml.id_cargo
         WHERE plm.id = :id_particion
@@ -2039,5 +2282,347 @@ class RecepcionMineralData
         ';
 
         return DB::select($sql, ['id_sucursal' => $idSucursal]);
+    }
+
+    /**
+     * Listar despachos disponibles (no anulados y no finalizados) con cliente,
+     * punto destino y detalles (peso aproximado vs peso ya cargado en balanza).
+     *
+     * @return array<int, object>
+     */
+    public static function get_despachos_disponibles(): array
+    {
+        $sql = '
+        SELECT
+            d.id,
+            d.id_empresa,
+            d.id_cliente,
+            c.razon_social AS cliente_razon_social,
+            c.ruc AS cliente_ruc,
+            d.id_punto_destino,
+            pg.direccion AS punto_destino_direccion,
+            d.correlativo,
+            d.numero_correlativo,
+            d.esta_finalizado,
+            d.es_anulado,
+            d.created_at
+        FROM despacho d
+        LEFT JOIN cliente c ON c.id = d.id_cliente
+        LEFT JOIN punto_guia pg ON pg.id = d.id_punto_destino
+        WHERE d.es_anulado = 0
+          AND d.esta_finalizado = 0
+        ORDER BY d.id DESC
+        ';
+
+        $despachos = DB::select($sql);
+        if (empty($despachos)) {
+            return [];
+        }
+
+        $idsDespacho = array_map(static fn ($d) => (int) $d->id, $despachos);
+        $placeholders = implode(',', array_fill(0, count($idsDespacho), '?'));
+
+        $detallesSql = "
+        SELECT
+            dd.id,
+            dd.id_despacho,
+            dd.id_lote_mineral,
+            dd.id_blending,
+            dd.codigo_preliminar,
+            dd.peso_tomado AS peso_aproximado,
+            dd.peso_actual,
+            lm.correlativo AS lote_correlativo,
+            lm.ley_humedad AS lote_ley_humedad,
+            b.correlativo AS blending_correlativo,
+            b.ley_humedad AS blending_ley_humedad,
+            pr.razon_social AS proveedor_razon_social,
+            COALESCE(cargas.peso_cargado, 0) AS peso_cargado,
+            COALESCE(cargas.peso_asignado, 0) AS peso_asignado,
+            COALESCE(cargas.cantidad_cargas, 0) AS cantidad_cargas
+        FROM despacho_detalle dd
+        LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
+        LEFT JOIN blending b ON b.id = dd.id_blending
+        LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
+        LEFT JOIN (
+            SELECT
+                ddt.id_despacho_detalle,
+                SUM(CASE WHEN ddt.peso_bruto_confirmado = 1 AND ddt.peso_neto IS NOT NULL THEN ddt.peso_neto ELSE 0 END) AS peso_cargado,
+                SUM(COALESCE(ddt.peso_tomado, 0)) AS peso_asignado,
+                COUNT(*) AS cantidad_cargas
+            FROM distribucion_detalle ddt
+            GROUP BY ddt.id_despacho_detalle
+        ) cargas ON cargas.id_despacho_detalle = dd.id
+        WHERE dd.id_despacho IN ($placeholders)
+        ORDER BY dd.id_despacho, dd.id ASC
+        ";
+
+        $detallesRows = DB::select($detallesSql, $idsDespacho);
+        $detallesPorDespacho = [];
+        foreach ($detallesRows as $det) {
+            $det->id = (int) $det->id;
+            $det->id_despacho = (int) $det->id_despacho;
+            $det->id_lote_mineral = $det->id_lote_mineral !== null ? (int) $det->id_lote_mineral : null;
+            $det->id_blending = $det->id_blending !== null ? (int) $det->id_blending : null;
+            $det->tipo_item = $det->id_lote_mineral !== null ? 'LOTE' : 'BLENDING';
+            $det->peso_aproximado = (float) ($det->peso_aproximado ?? 0);
+            $det->peso_actual = (float) ($det->peso_actual ?? 0);
+            $det->peso_cargado = (float) ($det->peso_cargado ?? 0);
+            $det->peso_asignado = (float) ($det->peso_asignado ?? 0);
+            $det->peso_pendiente = max(0, $det->peso_aproximado - $det->peso_cargado);
+            $det->cantidad_cargas = (int) ($det->cantidad_cargas ?? 0);
+            $det->lote_ley_humedad = $det->lote_ley_humedad !== null ? (float) $det->lote_ley_humedad : null;
+            $det->blending_ley_humedad = $det->blending_ley_humedad !== null ? (float) $det->blending_ley_humedad : null;
+            $detallesPorDespacho[$det->id_despacho][] = $det;
+        }
+
+        foreach ($despachos as $d) {
+            $d->id = (int) $d->id;
+            $d->id_empresa = $d->id_empresa !== null ? (int) $d->id_empresa : null;
+            $d->id_cliente = $d->id_cliente !== null ? (int) $d->id_cliente : null;
+            $d->id_punto_destino = $d->id_punto_destino !== null ? (int) $d->id_punto_destino : null;
+            $d->esta_finalizado = (bool) $d->esta_finalizado;
+            $d->es_anulado = (bool) $d->es_anulado;
+            $d->detalles = $detallesPorDespacho[$d->id] ?? [];
+        }
+
+        return $despachos;
+    }
+
+    public static function get_despacho_by_id(int $idDespacho): ?object
+    {
+        return DB::table('despacho')->where('id', $idDespacho)->first();
+    }
+
+    public static function get_despacho_detalle_by_id(int $idDespachoDetalle): ?object
+    {
+        return DB::table('despacho_detalle')->where('id', $idDespachoDetalle)->first();
+    }
+
+    /**
+     * Crea un registro nuevo en `ticket_balanza` con correlativo diario.
+     *
+     * @return array{id: int, correlativo: string, numero_correlativo: int}
+     */
+    public static function crear_ticket_balanza(): array
+    {
+        $correlativoTicketData = CorrelativoHelper::generar(
+            tabla: 'ticket_balanza',
+            prefijo: '',
+            filtros: [],
+            longitudCeros: 0,
+            reseteo: Periodo::Diario,
+            formatoFecha: 'dmy',
+            incluirPrefijo: false,
+        );
+
+        $ticketId = DB::table('ticket_balanza')->insertGetId([
+            'correlativo' => $correlativoTicketData['correlativo'],
+            'numero_correlativo' => $correlativoTicketData['numero_correlativo'],
+            'created_at' => now(),
+        ]);
+
+        return [
+            'id' => (int) $ticketId,
+            'correlativo' => (string) $correlativoTicketData['correlativo'],
+            'numero_correlativo' => (int) $correlativoTicketData['numero_correlativo'],
+        ];
+    }
+
+    /**
+     * Crea o actualiza progresivamente una guía de Entrada (`momento = 'Entrada'`)
+     * para la unidad de recepción durante el pesaje de un lote o partición.
+     *
+     * @param  array{id_recepcion_unidad: int, id_empleado_registro: int|null, emisor: string, id_proveedor_emisor: int|null, id_cliente_emisor: int|null, id_punto_origen: int|null, guia_remitente: string|null, guia_transportista: string|null, id_lote_mineral?: int|null, id_particion_lote_mineral?: int|null}  $payload
+     */
+    public static function upsert_guia_entrada_progresiva(array $payload): ?int
+    {
+        $idRecepcionUnidad = (int) $payload['id_recepcion_unidad'];
+        $guiaRemitente = isset($payload['guia_remitente']) && trim((string) $payload['guia_remitente']) !== ''
+            ? trim((string) $payload['guia_remitente'])
+            : null;
+        $guiaTransportista = isset($payload['guia_transportista']) && trim((string) $payload['guia_transportista']) !== ''
+            ? trim((string) $payload['guia_transportista'])
+            : null;
+        $idPuntoOrigen = $payload['id_punto_origen'] ?? null;
+
+        if ($guiaRemitente === null && $guiaTransportista === null && $idPuntoOrigen === null) {
+            return null;
+        }
+
+        $existente = DB::table('guia')
+            ->where('id_recepcion_unidad', $idRecepcionUnidad)
+            ->where('momento', 'Entrada')
+            ->where(static function ($q) {
+                $q->whereNull('estado')
+                    ->orWhere('estado', '!=', EstadoBase::Eliminado->value);
+            })
+            ->orderBy('id', 'asc')
+            ->first();
+
+        $emisor = in_array($payload['emisor'] ?? '', ['Proveedor', 'Cliente'], true)
+            ? $payload['emisor']
+            : 'Proveedor';
+        $idProveedorEmisor = $emisor === 'Proveedor' ? ($payload['id_proveedor_emisor'] ?? null) : null;
+        $idClienteEmisor = $emisor === 'Cliente' ? ($payload['id_cliente_emisor'] ?? null) : null;
+
+        if ($existente) {
+            $update = [];
+            if ($guiaRemitente !== null) {
+                $update['guia_remitente'] = $guiaRemitente;
+            }
+            if ($guiaTransportista !== null) {
+                $update['guia_transportista'] = $guiaTransportista;
+                $update['sin_guia_transportista'] = 0;
+            }
+            if ($idPuntoOrigen !== null) {
+                $update['id_punto_origen'] = (int) $idPuntoOrigen;
+            }
+            if ($idProveedorEmisor !== null && $existente->id_proveedor_emisor === null) {
+                $update['emisor'] = 'Proveedor';
+                $update['id_proveedor_emisor'] = (int) $idProveedorEmisor;
+            }
+            if ($idClienteEmisor !== null && $existente->id_cliente_emisor === null) {
+                $update['emisor'] = 'Cliente';
+                $update['id_cliente_emisor'] = (int) $idClienteEmisor;
+            }
+            if (! empty($update)) {
+                DB::table('guia')->where('id', $existente->id)->update($update);
+            }
+            $idGuia = (int) $existente->id;
+        } else {
+            if ($guiaRemitente === null && $guiaTransportista === null) {
+                return null;
+            }
+            $idGuia = (int) DB::table('guia')->insertGetId([
+                'id_empleado_registro' => $payload['id_empleado_registro'] ?? null,
+                'id_recepcion_unidad' => $idRecepcionUnidad,
+                'id_punto_origen' => $idPuntoOrigen !== null ? (int) $idPuntoOrigen : null,
+                'id_punto_destino' => null,
+                'momento' => 'Entrada',
+                'emisor' => $emisor,
+                'id_empresa_emisora' => null,
+                'id_cliente_emisor' => $idClienteEmisor !== null ? (int) $idClienteEmisor : null,
+                'id_proveedor_emisor' => $idProveedorEmisor !== null ? (int) $idProveedorEmisor : null,
+                'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+                'guia_remitente' => $guiaRemitente,
+                'guia_transportista' => $guiaTransportista,
+                'sin_guia_transportista' => $guiaTransportista === null ? 1 : 0,
+                'estado' => EstadoBase::Activo->value,
+                'created_at' => now()->toDateTimeString(),
+            ]);
+        }
+
+        $idLote = isset($payload['id_lote_mineral']) && $payload['id_lote_mineral'] !== null
+            ? (int) $payload['id_lote_mineral']
+            : null;
+        $idParticion = isset($payload['id_particion_lote_mineral']) && $payload['id_particion_lote_mineral'] !== null
+            ? (int) $payload['id_particion_lote_mineral']
+            : null;
+
+        if ($idLote !== null || $idParticion !== null) {
+            $linkQuery = DB::table('lote_guia')->where('id_guia', $idGuia);
+            if ($idParticion !== null) {
+                $linkQuery->where('id_particion_lote_mineral', $idParticion);
+            } else {
+                $linkQuery->where('id_lote_mineral', $idLote)->whereNull('id_particion_lote_mineral');
+            }
+            if (! $linkQuery->exists()) {
+                DB::table('lote_guia')->insert([
+                    'id_guia' => $idGuia,
+                    'id_lote_mineral' => $idParticion !== null ? null : $idLote,
+                    'id_particion_lote_mineral' => $idParticion,
+                    'created_at' => now()->toDateTimeString(),
+                ]);
+            }
+        }
+
+        return $idGuia;
+    }
+
+    /**
+     * Crea una carga (`distribucion_detalle`) vinculada directamente a `recepcion_unidad`.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function crear_distribucion_detalle(array $data): int
+    {
+        return (int) DB::table('distribucion_detalle')->insertGetId($data);
+    }
+
+    /**
+     * Actualiza una carga (`distribucion_detalle`).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function actualizar_distribucion_detalle(int $idDetalle, array $data): void
+    {
+        DB::table('distribucion_detalle')
+            ->where('id', $idDetalle)
+            ->update($data);
+    }
+
+    public static function get_distribucion_detalle_raw(int $idDetalle): ?object
+    {
+        return DB::table('distribucion_detalle')->where('id', $idDetalle)->first();
+    }
+
+    public static function get_cliente_principal_recepcion(int $idRecepcionUnidad): ?int
+    {
+        $id = DB::table('cliente_recepcion')
+            ->where('id_recepcion_unidad', $idRecepcionUnidad)
+            ->orderBy('id', 'asc')
+            ->value('id_cliente');
+
+        return $id !== null ? (int) $id : null;
+    }
+
+    public static function get_proveedor_principal_recepcion(int $idRecepcionUnidad): ?int
+    {
+        $id = DB::table('proveedor_recepcion')
+            ->where('id_recepcion_unidad', $idRecepcionUnidad)
+            ->orderBy('id', 'asc')
+            ->value('id_proveedor_minero');
+
+        return $id !== null ? (int) $id : null;
+    }
+
+    public static function get_punto_guia_by_id(int $id): ?object
+    {
+        return DB::table('punto_guia')->where('id', $id)->first();
+    }
+
+    public static function get_proveedor_by_id(int $id): ?object
+    {
+        return DB::table('proveedor')->where('id', $id)->first();
+    }
+
+    public static function get_vehiculo_by_id(int $id): ?object
+    {
+        return DB::table('vehiculo')->where('id', $id)->first();
+    }
+
+    public static function get_empresa_transporte_by_id(int $id): ?object
+    {
+        return DB::table('empresa_transporte')->where('id', $id)->first();
+    }
+
+    public static function get_conductor_by_id(int $id): ?object
+    {
+        return DB::table('conductor')->where('id', $id)->first();
+    }
+
+    public static function get_recepcion_raw(int $id): ?object
+    {
+        return DB::table('recepcion_unidad')->where('id', $id)->first();
+    }
+
+    /**
+     * Actualiza campos de transporte de una unidad de recepción.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function actualizar_recepcion_raw(int $id, array $data): void
+    {
+        DB::table('recepcion_unidad')->where('id', $id)->update($data);
     }
 }

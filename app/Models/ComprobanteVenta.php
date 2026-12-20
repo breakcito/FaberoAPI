@@ -45,7 +45,7 @@ class ComprobanteVenta extends Model
 
     protected $casts = [
         'id_empresa' => 'integer',
-        'id_planta_destino' => 'integer',
+        'id_cliente' => 'integer',
         'id_tipo_cambio' => 'integer',
         'id_empleado_registro' => 'integer',
         'id_empleado_anulacion' => 'integer',
@@ -76,9 +76,9 @@ class ComprobanteVenta extends Model
         return $this->belongsTo(Empresa::class, 'id_empresa', 'id_empresa');
     }
 
-    public function plantaDestino(): BelongsTo
+    public function cliente(): BelongsTo
     {
-        return $this->belongsTo(PlantaDestino::class, 'id_planta_destino');
+        return $this->belongsTo(Cliente::class, 'id_cliente');
     }
 
     public function tipoCambio(): BelongsTo
@@ -108,6 +108,6 @@ class ComprobanteVenta extends Model
 
     public function transaccionesAnticipo(): HasMany
     {
-        return $this->hasMany(TransaccionAnticipoPlanta::class, 'id_comprobante_venta');
+        return $this->hasMany(TransaccionAnticipoCliente::class, 'id_comprobante_venta');
     }
 }

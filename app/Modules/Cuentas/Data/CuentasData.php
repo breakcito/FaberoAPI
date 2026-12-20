@@ -11,7 +11,7 @@ class CuentasData
      * Listar todas las cuentas de usuario con información de empleado, cliente y rol.
      *
      * El empleado y el cliente son opcionales: un usuario `Interno` se
-     * vincula a `empleado` y uno `Cliente` a `planta_destino`.
+     * vincula a `empleado` y uno `Cliente` a `cliente`.
      */
     public static function get_cuentas(): array
     {
@@ -38,7 +38,7 @@ class CuentasData
             FROM usuario u
             LEFT JOIN empleado e ON e.id = u.id_empleado
             LEFT JOIN empresa emp ON emp.id = e.id_empresa
-            LEFT JOIN planta_destino pd ON pd.id = u.id_cliente
+            LEFT JOIN cliente pd ON pd.id = u.id_cliente
             INNER JOIN rol r ON r.id = u.id_rol
             ORDER BY u.tipo ASC, e.apellido ASC, pd.razon_social ASC
         ';
@@ -145,7 +145,7 @@ class CuentasData
             FROM usuario u
             LEFT JOIN empleado e ON e.id = u.id_empleado
             LEFT JOIN empresa emp ON emp.id = e.id_empresa
-            LEFT JOIN planta_destino pd ON pd.id = u.id_cliente
+            LEFT JOIN cliente pd ON pd.id = u.id_cliente
             INNER JOIN rol r ON r.id = u.id_rol
             WHERE u.id = :id_usuario
         ';
@@ -190,7 +190,7 @@ class CuentasData
      */
     public static function get_ruc_cliente(int $id_cliente): ?string
     {
-        $ruc = DB::table('planta_destino')->where('id', $id_cliente)->value('ruc');
+        $ruc = DB::table('cliente')->where('id', $id_cliente)->value('ruc');
 
         return $ruc !== null ? (string) $ruc : null;
     }
@@ -226,7 +226,7 @@ class CuentasData
      */
     public static function get_nombre_cliente(int $id_cliente): ?string
     {
-        $razon = DB::table('planta_destino')
+        $razon = DB::table('cliente')
             ->where('id', $id_cliente)
             ->value('razon_social');
 

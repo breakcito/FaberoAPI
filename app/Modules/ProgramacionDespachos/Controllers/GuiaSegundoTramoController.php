@@ -5,7 +5,6 @@ namespace App\Modules\ProgramacionDespachos\Controllers;
 use App\Modules\ProgramacionDespachos\Services\GuiaSegundoTramoService;
 use App\Shared\Enums\_Generic\MotivoTraslado;
 use App\Shared\Enums\_Generic\TipoRemitente;
-use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -34,8 +33,13 @@ class GuiaSegundoTramoController extends Controller
             'guia_remitente' => 'required|string|max:20',
             'guia_transportista' => 'nullable|string|max:20',
             'sin_guia_transportista' => 'nullable|boolean',
+            'id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
+            'id_empresa_emisora' => 'nullable|integer|min:1',
+            'id_cliente_emisor' => 'nullable|integer|min:1',
             'id_remitente' => ['nullable', 'integer', 'min:1'],
             'tipo_remitente' => ['nullable', 'string', Rule::enum(TipoRemitente::class)],
+            'peso_guia_remision' => 'nullable|numeric|min:0',
+            'peso_vehicular_total' => 'nullable|numeric|min:0',
             'documento_guia_remitente' => 'nullable|file',
             'documento_guia_transportista' => 'nullable|file',
         ]);
@@ -59,7 +63,6 @@ class GuiaSegundoTramoController extends Controller
         ];
 
         $resultado = GuiaSegundoTramoService::crear_guia($id, $validated, $archivos, $request);
-
         $status = ($resultado['success'] ?? false) === true ? 201 : 400;
 
         return response()->json($resultado, $status);
@@ -78,6 +81,9 @@ class GuiaSegundoTramoController extends Controller
             'guia_remitente' => 'required|string|max:20',
             'guia_transportista' => 'nullable|string|max:20',
             'sin_guia_transportista' => 'nullable|boolean',
+            'id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
+            'id_empresa_emisora' => 'nullable|integer|min:1',
+            'id_cliente_emisor' => 'nullable|integer|min:1',
             'id_remitente' => ['nullable', 'integer', 'min:1'],
             'tipo_remitente' => ['nullable', 'string', Rule::enum(TipoRemitente::class)],
             'documento_guia_remitente' => 'nullable|file',
@@ -106,7 +112,6 @@ class GuiaSegundoTramoController extends Controller
         ];
 
         $resultado = GuiaSegundoTramoService::actualizar_guia($id, $idGuia, $validated, $archivos, $request);
-
         $status = ($resultado['success'] ?? false) === true ? 200 : 400;
 
         return response()->json($resultado, $status);
@@ -117,6 +122,9 @@ class GuiaSegundoTramoController extends Controller
      */
     public function anular_guia(Request $request, int $id, int $idGuia): JsonResponse
     {
-        return response()->json(GuiaSegundoTramoService::anular_guia($id, $idGuia, $request));
+        $resultado = GuiaSegundoTramoService::anular_guia($id, $idGuia, $request);
+        $status = ($resultado['success'] ?? false) === true ? 200 : 400;
+
+        return response()->json($resultado, $status);
     }
 }

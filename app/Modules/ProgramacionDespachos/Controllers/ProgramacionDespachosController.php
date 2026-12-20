@@ -12,23 +12,22 @@ use Illuminate\Support\Facades\Validator;
 class ProgramacionDespachosController extends Controller
 {
     /**
-     * Listar despachos (filtros: id_planta_destino, id_empresa, fecha_inicio, fecha_fin).
+     * Listar despachos (filtros: id_cliente, id_empresa, fecha_inicio, fecha_fin).
      */
     public function get_despachos(Request $request): JsonResponse
     {
-        $idPlanta = $request->query('id_planta_destino') ? (int) $request->query('id_planta_destino') : null;
+        $idCliente = $request->query('id_cliente') ? (int) $request->query('id_cliente') : null;
         $idEmpresa = $request->query('id_empresa') ? (int) $request->query('id_empresa') : null;
         $fechaInicio = $request->query('fecha_inicio') ?: null;
         $fechaFin = $request->query('fecha_fin') ?: null;
 
         return response()->json(
-            ProgramacionDespachosService::get_despachos($idPlanta, $idEmpresa, $fechaInicio, $fechaFin)
+            ProgramacionDespachosService::get_despachos($idCliente, $idEmpresa, $fechaInicio, $fechaFin)
         );
     }
 
     /**
-     * Items (lotes y blendings) disponibles para despachar.
-     * Acepta filtro opcional `id_empresa` (?id_empresa=N).
+     * Items (lotes completos y blendings confirmados completos) disponibles para despachar.
      */
     public function get_items_disponibles(Request $request): JsonResponse
     {
@@ -42,16 +41,19 @@ class ProgramacionDespachosController extends Controller
      */
     public function get_despacho(Request $request, int $id): JsonResponse
     {
-        return response()->json(ProgramacionDespachosService::get_despacho($id));
+        $resultado = ProgramacionDespachosService::get_despacho($id);
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 404);
     }
 
     /**
-     * Registrar un nuevo despacho con sus detalles (lotes / blendings).
+     * Registrar un nuevo despacho con sus detalles (lotes / blendings completos).
      */
     public function crear_despacho(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'id_planta_destino' => 'required|integer',
+            'id_cliente' => 'required|integer|exists:cliente,id',
+            'id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
             'id_empresa' => 'required|integer',
             'detalles' => 'required|array|min:1',
             'detalles.*.id_lote_mineral' => 'nullable|integer',
@@ -61,7 +63,7 @@ class ProgramacionDespachosController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()), 400);
+            return response()->json(ApiResponse::error($validator->errors()->first(), $validator->errors()->toArray()), 400);
         }
 
         $authUser = $request->attributes->get('auth_user');
@@ -69,16 +71,16 @@ class ProgramacionDespachosController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::crear_despacho(
-                $validator->validated(),
-                (int) $authUser->id_empleado,
-            )
+        $resultado = ProgramacionDespachosService::crear_despacho(
+            $validator->validated(),
+            (int) $authUser->id_empleado,
         );
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
-     * Anular un despacho (solo si todas las distribuciones están en "En Espera").
+     * Anular un despacho (solo si todas las unidades están en "En Espera").
      */
     public function anular_despacho(Request $request, int $id): JsonResponse
     {
@@ -87,21 +89,35 @@ class ProgramacionDespachosController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::anular_despacho($id, (int) $authUser->id_empleado)
-        );
+        $resultado = ProgramacionDespachosService::anular_despacho($id, (int) $authUser->id_empleado);
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
-     * Crear una distribución dentro de un despacho.
+     * Finalizar un despacho (`esta_finalizado = 1`, `id_empleado_fin`, `fecha_hora_fin`).
+     */
+    public function finalizar_despacho(Request $request, int $id): JsonResponse
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser || empty($authUser->id_empleado)) {
+            return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
+        }
+
+        $resultado = ProgramacionDespachosService::finalizar_despacho($id, (int) $authUser->id_empleado);
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
+    }
+
+    /**
+     * Crear una programación/unidad de despacho (`recepcion_unidad`).
      */
     public function crear_distribucion(Request $request, int $id): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'id_sucursal' => 'required|integer',
+            'id_sucursal' => 'nullable|integer',
             'id_empresa_transporte' => 'required|integer',
             'id_vehiculo' => 'required|integer',
-            'id_empresa_transporte_carreta' => 'nullable|integer',
             'id_vehiculo_carreta' => 'nullable|integer',
             'id_tipo_vehiculo' => 'required|integer',
             'id_conductor' => 'required|integer',
@@ -112,7 +128,7 @@ class ProgramacionDespachosController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()), 400);
+            return response()->json(ApiResponse::error($validator->errors()->first(), $validator->errors()->toArray()), 400);
         }
 
         $authUser = $request->attributes->get('auth_user');
@@ -120,19 +136,17 @@ class ProgramacionDespachosController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::crear_distribucion(
-                $id,
-                $validator->validated(),
-                (int) $authUser->id_empleado
-            )
+        $resultado = ProgramacionDespachosService::crear_distribucion(
+            $id,
+            $validator->validated(),
+            (int) $authUser->id_empleado
         );
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
-     * Agregar un detalle (carga) a una distribución existente.
-     * Usado en Balanza (recepcion-mineral) para asignar lotes + peso estimado
-     * después de que la distribución ya fue creada en programacion-despachos.
+     * Agregar un detalle (carga) a una unidad de despacho (`recepcion_unidad`).
      */
     public function agregar_detalle_distribucion(Request $request, int $id): JsonResponse
     {
@@ -142,7 +156,7 @@ class ProgramacionDespachosController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()), 400);
+            return response()->json(ApiResponse::error($validator->errors()->first(), $validator->errors()->toArray()), 400);
         }
 
         $authUser = $request->attributes->get('auth_user');
@@ -150,19 +164,17 @@ class ProgramacionDespachosController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::agregar_detalle_distribucion(
-                $id,
-                $validator->validated(),
-                (int) $authUser->id_empleado
-            )
+        $resultado = ProgramacionDespachosService::agregar_detalle_distribucion(
+            $id,
+            $validator->validated(),
+            (int) $authUser->id_empleado
         );
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 422);
     }
 
     /**
-     * Listar los despacho_detalle del despacho original que aún NO están asignados
-     * a esta distribución. Usado por Balanza (recepcion-mineral) para ofrecer al
-     * operador los lotes disponibles para cargar.
+     * Listar los despacho_detalle aún NO asignados a esta unidad de despacho.
      */
     public function get_lotes_disponibles_para_distribucion(Request $request, int $id): JsonResponse
     {
@@ -174,7 +186,7 @@ class ProgramacionDespachosController extends Controller
     }
 
     /**
-     * Confirmar una distribución (En Espera → En Planta).
+     * Confirmar una unidad de despacho (En Espera → En Planta).
      */
     public function confirmar_distribucion(Request $request, int $id): JsonResponse
     {
@@ -183,9 +195,9 @@ class ProgramacionDespachosController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::confirmar_distribucion($id, (int) $authUser->id_empleado)
-        );
+        $resultado = ProgramacionDespachosService::confirmar_distribucion($id, (int) $authUser->id_empleado);
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
@@ -201,9 +213,9 @@ class ProgramacionDespachosController extends Controller
         $observacion = $request->input('observacion');
         $observacion = is_string($observacion) && $observacion !== '' ? $observacion : null;
 
-        return response()->json(
-            ProgramacionDespachosService::registrar_salida($id, (int) $authUser->id_empleado, $observacion)
-        );
+        $resultado = ProgramacionDespachosService::registrar_salida($id, (int) $authUser->id_empleado, $observacion);
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
@@ -216,18 +228,13 @@ class ProgramacionDespachosController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::registrar_llegada($id, (int) $authUser->id_empleado)
-        );
+        $resultado = ProgramacionDespachosService::registrar_llegada($id, (int) $authUser->id_empleado);
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
-     * Registrar pesaje (tara/bruto/neto) de un detalle de distribución.
-     * Soporta guardados parciales: solo tara, solo bruto, o ambos.
-     *
-     * Flags opcionales:
-     *   - confirmar_tara: bool. true bloquea, false desbloquea (cascade reset del bruto).
-     *   - confirmar_bruto: bool. true bloquea, false desbloquea.
+     * Registrar pesaje (tara/bruto/neto) de un detalle de `distribucion_detalle`.
      */
     public function pesar_distribucion_detalle(Request $request, int $id, int $idDetalle): JsonResponse
     {
@@ -240,7 +247,7 @@ class ProgramacionDespachosController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()), 400);
+            return response()->json(ApiResponse::error($validator->errors()->first(), $validator->errors()->toArray()), 400);
         }
 
         $authUser = $request->attributes->get('auth_user');
@@ -256,20 +263,18 @@ class ProgramacionDespachosController extends Controller
             }
         }
 
-        return response()->json(
-            ProgramacionDespachosService::pesar_distribucion_detalle(
-                $id,
-                $idDetalle,
-                $payload,
-                (int) $authUser->id_empleado
-            )
+        $resultado = ProgramacionDespachosService::pesar_distribucion_detalle(
+            $id,
+            $idDetalle,
+            $payload,
+            (int) $authUser->id_empleado
         );
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
-     * Persistir los datos reportados por el cliente (fecha de llegada + datos por detalle).
-     * La distribución debe estar en "Salió de Planta" (primer registro) o
-     * "Llegó al Cliente" (edición). NO cambia el estado de la distribución.
+     * Persistir los datos reportados por el cliente.
      */
     public function actualizar_datos_cliente(Request $request, int $id): JsonResponse
     {
@@ -285,7 +290,7 @@ class ProgramacionDespachosController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()), 400);
+            return response()->json(ApiResponse::error($validator->errors()->first(), $validator->errors()->toArray()), 400);
         }
 
         $authUser = $request->attributes->get('auth_user');
@@ -293,13 +298,13 @@ class ProgramacionDespachosController extends Controller
             return response()->json(ApiResponse::error('No se pudo determinar el empleado logueado.'), 401);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::actualizar_datos_cliente(
-                $id,
-                $validator->validated(),
-                (int) $authUser->id_empleado,
-            )
+        $resultado = ProgramacionDespachosService::actualizar_datos_cliente(
+            $id,
+            $validator->validated(),
+            (int) $authUser->id_empleado,
         );
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 
     /**
@@ -326,7 +331,7 @@ class ProgramacionDespachosController extends Controller
 
         $result = ProgramacionDespachosService::actualizar_ley_final($idDetalle, $elemento, $leyFinal, $confirmada);
 
-        return response()->json($result, $result['success'] ? 200 : ($result['errors'] ?? 422));
+        return response()->json($result, ($result['success'] ?? false) ? 200 : 422);
     }
 
     public function actualizar_observaciones(Request $request, int $id, int $idDetalle): JsonResponse
@@ -336,15 +341,15 @@ class ProgramacionDespachosController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()), 400);
+            return response()->json(ApiResponse::error($validator->errors()->first(), $validator->errors()->toArray()), 400);
         }
 
-        return response()->json(
-            ProgramacionDespachosService::actualizar_observaciones_detalle(
-                $id,
-                $idDetalle,
-                $request->input('observaciones')
-            )
+        $resultado = ProgramacionDespachosService::actualizar_observaciones_detalle(
+            $id,
+            $idDetalle,
+            $request->input('observaciones')
         );
+
+        return response()->json($resultado, ($resultado['success'] ?? false) ? 200 : 400);
     }
 }

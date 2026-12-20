@@ -59,6 +59,7 @@ class ContabilidadCompraData
                 COALESCE((SELECT SUM(vcd.monto_penalidad) FROM valorizacion_compramineral_detalle vcd WHERE vcd.id_valorizacion_compra = vc.id), 0) AS monto_penalidad,
                 COALESCE((SELECT SUM(vcd.monto_flete) FROM valorizacion_compramineral_detalle vcd WHERE vcd.id_valorizacion_compra = vc.id), 0) AS monto_flete,
                 cc.aprobaciones,
+                cc.cambios_log,
                 cc.estado,
                 cc.created_at,
                 p.id AS id_proveedor,
@@ -154,6 +155,7 @@ class ContabilidadCompraData
 
             $evidencias = is_string($r->evidencias) ? json_decode($r->evidencias, true) : $r->evidencias;
             $r->evidencias = is_array($evidencias) ? $evidencias : [];
+            $r->cambios_log = self::parse_json_array($r->cambios_log ?? null);
         }
 
         return $rows;
@@ -207,6 +209,7 @@ class ContabilidadCompraData
                 COALESCE((SELECT SUM(vcd.monto_penalidad) FROM valorizacion_compramineral_detalle vcd WHERE vcd.id_valorizacion_compra = vc.id), 0) AS monto_penalidad,
                 COALESCE((SELECT SUM(vcd.monto_flete) FROM valorizacion_compramineral_detalle vcd WHERE vcd.id_valorizacion_compra = vc.id), 0) AS monto_flete,
                 cc.aprobaciones,
+                cc.cambios_log,
                 cc.estado,
                 cc.created_at,
                 p.id AS id_proveedor,
@@ -268,6 +271,7 @@ class ContabilidadCompraData
 
         $evidencias = is_string($row->evidencias) ? json_decode($row->evidencias, true) : $row->evidencias;
         $row->evidencias = is_array($evidencias) ? $evidencias : [];
+        $row->cambios_log = self::parse_json_array($row->cambios_log ?? null);
 
         return $row;
     }
@@ -357,7 +361,7 @@ class ContabilidadCompraData
             SELECT
                 vcd.id,
                 vcd.id_valorizacion_compra,
-                vcd.id_lote_guia,
+                vcd.id_lote_mineral,
                 vcd.elemento_quimico,
                 vcd.subtotal,
                 vcd.precio_por_tonelada,
@@ -372,11 +376,7 @@ class ContabilidadCompraData
             FROM comprobante_compra cc
             INNER JOIN valorizacion_compra vc ON vc.id = cc.id_valorizacion_compra
             INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_valorizacion_compra = vc.id
-            INNER JOIN lote_guia lg ON lg.id = vcd.id_lote_guia
-            INNER JOIN lote_mineral lm ON lm.id = COALESCE(
-                lg.id_lote_mineral,
-                (SELECT id_lote_mineral FROM particion_lote_mineral WHERE id = lg.id_particion_lote_mineral)
-            )
+            LEFT JOIN lote_mineral lm ON lm.id = vcd.id_lote_mineral
             WHERE cc.id = :id
             ORDER BY vcd.id ASC
         ';
@@ -467,11 +467,43 @@ class ContabilidadCompraData
     }
 
     /**
+     * Obtener un pago por su ID con información de bancos y empleado registro.
+     */
+    public static function get_pago_by_id(int $idPago): ?object
+    {
+        $row = DB::table('pago_comprobante_compra')
+            ->leftJoin('empleado as emp_reg', 'emp_reg.id', '=', 'pago_comprobante_compra.id_empleado_registro')
+            ->leftJoin('cuenta_bancaria_empresa as cn', 'cn.id', '=', 'pago_comprobante_compra.id_cuenta_bancaria_empresa')
+            ->leftJoin('banco as bco_emp', 'bco_emp.id', '=', 'cn.id_banco')
+            ->leftJoin('cuenta_bancaria_proveedor as cp', 'cp.id', '=', 'pago_comprobante_compra.id_cuenta_bancaria_proveedor')
+            ->leftJoin('banco as bco_prov', 'bco_prov.id', '=', 'cp.id_banco')
+            ->where('pago_comprobante_compra.id', $idPago)
+            ->select(
+                'pago_comprobante_compra.*',
+                DB::raw("CONCAT(emp_reg.nombre, ' ', emp_reg.apellido) AS empleado_registro_nombre"),
+                'bco_emp.nombre as banco_empresa_nombre',
+                'cn.numero_cuenta as empresa_numero_cuenta',
+                'cn.moneda as empresa_moneda',
+                'bco_prov.nombre as banco_proveedor_nombre',
+                'cp.numero_cuenta as proveedor_numero_cuenta',
+                'cp.moneda as proveedor_moneda'
+            )
+            ->first();
+
+        if ($row) {
+            $row->evidencias = self::parse_json_array($row->evidencias ?? null);
+            $row->evidencias_anulacion = self::parse_json_array($row->evidencias_anulacion ?? null);
+        }
+
+        return $row;
+    }
+
+    /**
      * Parsea un valor JSON a array, manejando cadenas simples o doblemente codificadas.
      *
      * @return array<int, mixed>
      */
-    private static function parse_json_array(mixed $val): array
+    public static function parse_json_array(mixed $val): array
     {
         if (is_array($val)) {
             return $val;
@@ -634,16 +666,39 @@ class ContabilidadCompraData
     }
 
     /**
-     * Anular un comprobante (solo cambia el estado, la tabla comprobante_compra no tiene
-     * campos de auditoría de anulación propios; el motivo se persiste en la cascada de pagos).
+     * Actualizar campos editables y opcionalmente log de cambios / estado en comprobante_compra.
+     *
+     * @param  array<string,mixed>  $campos
      */
-    public static function anular_comprobante(int $id, int $idEmpleadoAnulacion, string $motivo, EstadoComprobanteCompra $estado = EstadoComprobanteCompra::Anulado): bool
+    public static function actualizar_comprobante(int $id, array $campos): bool
     {
-        return ComprobanteCompra::where('id', $id)->update([
+        return ComprobanteCompra::where('id', $id)->update($campos) >= 0;
+    }
+
+    /**
+     * Anular un comprobante (solo cambia el estado y persiste opcionalmente cambios_log;
+     * la tabla comprobante_compra no tiene campos de auditoría de anulación propios;
+     * el motivo se persiste en cambios_log y en la cascada de pagos).
+     *
+     * @param  array<int,array<string,mixed>>|null  $cambiosLog
+     */
+    public static function anular_comprobante(
+        int $id,
+        int $idEmpleadoAnulacion,
+        string $motivo,
+        EstadoComprobanteCompra $estado = EstadoComprobanteCompra::Anulado,
+        ?array $cambiosLog = null
+    ): bool {
+        $payload = [
             'estado' => $estado->value,
             'avance_pago_neto' => 0,
             'avance_pago_detraccion' => 0,
-        ]) >= 0;
+        ];
+        if ($cambiosLog !== null) {
+            $payload['cambios_log'] = json_encode(array_values($cambiosLog));
+        }
+
+        return ComprobanteCompra::where('id', $id)->update($payload) >= 0;
     }
 
     /**

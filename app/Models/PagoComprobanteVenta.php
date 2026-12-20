@@ -56,7 +56,7 @@ class PagoComprobanteVenta extends Model
 
     public function cuentaBancariaPlanta(): BelongsTo
     {
-        return $this->belongsTo(CuentaBancariaPlantaDestino::class, 'id_cuenta_bancaria_planta');
+        return $this->belongsTo(CuentaBancariaCliente::class, 'id_cuenta_bancaria_planta');
     }
 
     public function cuentaBancariaEmpresa(): BelongsTo

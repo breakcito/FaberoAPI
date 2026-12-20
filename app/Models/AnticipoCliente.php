@@ -5,26 +5,26 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-class AnticipoPlanta extends Model
+class AnticipoCliente extends Model
 {
-    protected $table = 'anticipo_planta';
+    protected $table = 'anticipo_cliente';
 
     public $timestamps = false;
 
     protected $fillable = [
-        'id_planta',
+        'id_cliente',
         'id_empleado_registro',
         'codigo_comprobante',
         'saldo_inicial',
         'saldo_actual',
         'evidencias',
         'log_cambios',
-        'estado',
         'created_at',
+        'estado',
     ];
 
     protected $casts = [
-        'id_planta' => 'integer',
+        'id_cliente' => 'integer',
         'id_empleado_registro' => 'integer',
         'saldo_inicial' => 'float',
         'saldo_actual' => 'float',
@@ -33,8 +33,8 @@ class AnticipoPlanta extends Model
         'created_at' => 'datetime',
     ];
 
-    public function planta(): BelongsTo
+    public function cliente(): BelongsTo
     {
-        return $this->belongsTo(PlantaDestino::class, 'id_planta');
+        return $this->belongsTo(Cliente::class, 'id_cliente');
     }
 }

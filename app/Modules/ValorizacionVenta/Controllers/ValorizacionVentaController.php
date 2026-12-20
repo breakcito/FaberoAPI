@@ -43,7 +43,7 @@ class ValorizacionVentaController
         }
 
         $request->validate([
-            'id_planta' => 'required|integer|exists:planta_destino,id',
+            'id_planta' => 'required|integer|exists:cliente,id',
             'id_empresa' => 'nullable|integer|exists:empresa,id',
             'detalles' => 'required|array|min:1',
             'detalles.*.id_despacho_detalle' => 'nullable|integer|exists:despacho_detalle,id',
@@ -56,6 +56,8 @@ class ValorizacionVentaController
             'detalles.*.recuperacion' => 'required|numeric|min:0|max:100',
             'detalles.*.maquila' => 'required|numeric|min:0',
             'detalles.*.consumo' => 'required|numeric|min:0',
+            'detalles.*.monto_flete' => 'nullable|numeric|min:0',
+            'detalles.*.monto_penalidad' => 'nullable|numeric|min:0',
             'detalles.*.factor' => 'nullable|numeric|min:0',
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
@@ -75,8 +77,8 @@ class ValorizacionVentaController
             'detalles' => $request->input('detalles'),
             'codigo' => $request->input('codigo') ?: null,
             'fecha_hora_valorizacion' => $request->input('fecha_hora_valorizacion') ?: null,
-            'monto_penalidad' => $request->input('monto_penalidad') !== null ? (float) $request->input('monto_penalidad') : 0,
-            'monto_flete' => $request->input('monto_flete') !== null ? (float) $request->input('monto_flete') : 0,
+            'monto_penalidad' => 0,
+            'monto_flete' => 0,
         ];
 
         $archivos = [];
@@ -106,7 +108,7 @@ class ValorizacionVentaController
         }
 
         $request->validate([
-            'id_planta' => 'required|integer|exists:planta_destino,id',
+            'id_planta' => 'required|integer|exists:cliente,id',
             'id_empresa' => 'nullable|integer|exists:empresa,id',
             'detalles' => 'required|array|min:1',
             'detalles.*.id_despacho_detalle' => 'nullable|integer|exists:despacho_detalle,id',
@@ -119,6 +121,8 @@ class ValorizacionVentaController
             'detalles.*.recuperacion' => 'required|numeric|min:0|max:100',
             'detalles.*.maquila' => 'required|numeric|min:0',
             'detalles.*.consumo' => 'required|numeric|min:0',
+            'detalles.*.monto_flete' => 'nullable|numeric|min:0',
+            'detalles.*.monto_penalidad' => 'nullable|numeric|min:0',
             'detalles.*.factor' => 'nullable|numeric|min:0',
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
@@ -141,8 +145,8 @@ class ValorizacionVentaController
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'codigo' => $request->input('codigo') ?: null,
             'fecha_hora_valorizacion' => $request->input('fecha_hora_valorizacion') ?: null,
-            'monto_penalidad' => $request->input('monto_penalidad') !== null ? (float) $request->input('monto_penalidad') : 0,
-            'monto_flete' => $request->input('monto_flete') !== null ? (float) $request->input('monto_flete') : 0,
+            'monto_penalidad' => 0,
+            'monto_flete' => 0,
             'motivo_edicion' => $request->input('motivo_edicion'),
         ];
 

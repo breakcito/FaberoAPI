@@ -4,8 +4,11 @@ namespace App\Modules\ContabilidadVenta\Data;
 
 use App\Models\ComprobanteVenta;
 use App\Models\DetalleComprobanteVenta;
+use App\Models\Empresa;
 use App\Models\PagoComprobanteVenta;
-use App\Models\TransaccionAnticipoPlanta;
+use App\Models\TipoCambio;
+use App\Models\TransaccionAnticipoCliente;
+use App\Models\ValorizacionVentaDetalle;
 use App\Shared\Enums\ContabilidadVenta\EstadoComprobanteVenta;
 use App\Shared\Enums\ContabilidadVenta\MedioPagoComprobanteVenta;
 use App\Shared\Enums\ValorizacionCompra\EstadoTransaccionAnticipo;
@@ -27,9 +30,9 @@ class ContabilidadVentaData
                 cv.id_empresa,
                 emp_corp.razon_social AS empresa_nombre,
                 emp_corp.ruc AS empresa_ruc,
-                cv.id_planta_destino,
-                pd.razon_social AS planta_nombre,
-                pd.ruc AS planta_ruc,
+                cv.id_cliente AS id_planta_destino,
+                cli.razon_social AS planta_nombre,
+                cli.ruc AS planta_ruc,
                 cv.id_tipo_cambio,
                 tc.fecha AS tipo_cambio_fecha,
                 cv.id_empleado_registro,
@@ -61,9 +64,9 @@ class ContabilidadVentaData
                 COALESCE((SELECT SUM(pg.monto_pagado) FROM pago_comprobante_venta pg WHERE pg.id_comprobante_venta = cv.id AND pg.es_anulado = 0 AND pg.es_para_detraccion = 0), 0) AS total_pagado_neto,
                 COALESCE((SELECT SUM(pg.monto_pagado) FROM pago_comprobante_venta pg WHERE pg.id_comprobante_venta = cv.id AND pg.es_anulado = 0 AND pg.es_para_detraccion = 1), 0) AS total_pagado_detraccion
             FROM comprobante_venta cv
-            INNER JOIN planta_destino pd ON pd.id = cv.id_planta_destino
+            INNER JOIN cliente cli ON cli.id = cv.id_cliente
             INNER JOIN empresa emp_corp ON emp_corp.id = cv.id_empresa
-            INNER JOIN tipo_cambio tc ON tc.id = cv.id_tipo_cambio
+            LEFT JOIN tipo_cambio tc ON tc.id = cv.id_tipo_cambio
             INNER JOIN empleado emp_reg ON emp_reg.id = cv.id_empleado_registro
             LEFT JOIN empleado emp_anul ON emp_anul.id = cv.id_empleado_anulacion
             WHERE 1 = 1
@@ -72,7 +75,7 @@ class ContabilidadVentaData
         $params = [];
 
         if ($idPlanta !== null) {
-            $sql .= ' AND cv.id_planta_destino = :id_planta';
+            $sql .= ' AND cv.id_cliente = :id_planta';
             $params['id_planta'] = $idPlanta;
         }
 
@@ -145,9 +148,9 @@ class ContabilidadVentaData
                 cv.id_empresa,
                 emp_corp.razon_social AS empresa_nombre,
                 emp_corp.ruc AS empresa_ruc,
-                cv.id_planta_destino,
-                pd.razon_social AS planta_nombre,
-                pd.ruc AS planta_ruc,
+                cv.id_cliente AS id_planta_destino,
+                cli.razon_social AS planta_nombre,
+                cli.ruc AS planta_ruc,
                 cv.id_tipo_cambio,
                 tc.fecha AS tipo_cambio_fecha,
                 cv.id_empleado_registro,
@@ -179,9 +182,9 @@ class ContabilidadVentaData
                 COALESCE((SELECT SUM(pg.monto_pagado) FROM pago_comprobante_venta pg WHERE pg.id_comprobante_venta = cv.id AND pg.es_anulado = 0 AND pg.es_para_detraccion = 0), 0) AS total_pagado_neto,
                 COALESCE((SELECT SUM(pg.monto_pagado) FROM pago_comprobante_venta pg WHERE pg.id_comprobante_venta = cv.id AND pg.es_anulado = 0 AND pg.es_para_detraccion = 1), 0) AS total_pagado_detraccion
             FROM comprobante_venta cv
-            INNER JOIN planta_destino pd ON pd.id = cv.id_planta_destino
+            INNER JOIN cliente cli ON cli.id = cv.id_cliente
             INNER JOIN empresa emp_corp ON emp_corp.id = cv.id_empresa
-            INNER JOIN tipo_cambio tc ON tc.id = cv.id_tipo_cambio
+            LEFT JOIN tipo_cambio tc ON tc.id = cv.id_tipo_cambio
             INNER JOIN empleado emp_reg ON emp_reg.id = cv.id_empleado_registro
             LEFT JOIN empleado emp_anul ON emp_anul.id = cv.id_empleado_anulacion
             WHERE cv.id = :id
@@ -302,15 +305,15 @@ class ContabilidadVentaData
         $sql = "
             SELECT
                 tap.id,
-                tap.id_anticipo_planta,
+                tap.id_anticipo_cliente AS id_anticipo_planta,
                 tap.id_comprobante_venta,
                 tap.saldo_actual,
                 tap.monto_retirado,
                 tap.estado,
                 tap.created_at,
                 ap.codigo_comprobante AS anticipo_codigo
-            FROM transaccion_anticipo_planta tap
-            INNER JOIN anticipo_planta ap ON ap.id = tap.id_anticipo_planta
+            FROM transaccion_anticipo_cliente tap
+            INNER JOIN anticipo_cliente ap ON ap.id = tap.id_anticipo_cliente
             WHERE tap.id_comprobante_venta IN ($placeholders)
             ORDER BY tap.id ASC
         ";
@@ -399,14 +402,14 @@ class ContabilidadVentaData
         $sql = '
             SELECT
                 ap.id,
-                ap.id_planta,
+                ap.id_cliente AS id_planta,
                 ap.codigo_comprobante,
                 ap.saldo_inicial,
                 ap.saldo_actual,
                 ap.estado,
                 ap.created_at
-            FROM anticipo_planta ap
-            WHERE ap.id_planta = :id_planta
+            FROM anticipo_cliente ap
+            WHERE ap.id_cliente = :id_planta
               AND ap.saldo_actual > 0
               AND ap.estado = "Con Saldo"
             ORDER BY ap.id ASC
@@ -419,6 +422,73 @@ class ContabilidadVentaData
         }
 
         return $rows;
+    }
+
+    /**
+     * Verificar si alguno de los detalles de valorización ya pertenece a un comprobante activo.
+     *
+     * @param  array<int,int>  $detallesIds
+     */
+    public static function existen_detalles_en_comprobante_activo(array $detallesIds): bool
+    {
+        return DB::table('detalle_comprobante_venta as dcv')
+            ->join('comprobante_venta as cv', 'cv.id', '=', 'dcv.id_comprobante_venta')
+            ->whereIn('dcv.id_valorizacion_venta_detalle', $detallesIds)
+            ->where('cv.estado', '!=', EstadoComprobanteVenta::Anulado->value)
+            ->exists();
+    }
+
+    /**
+     * Obtener la suma de subtotales reales de los detalles de valorización de venta.
+     *
+     * @param  array<int,int>  $detallesIds
+     */
+    public static function get_total_subtotal_detalles(array $detallesIds): float
+    {
+        return (float) ValorizacionVentaDetalle::whereIn('id', $detallesIds)->sum('subtotal');
+    }
+
+    /**
+     * Obtener el ID de la empresa por defecto (Fabero o la primera registrada).
+     */
+    public static function obtener_id_empresa_por_defecto(): int
+    {
+        $faberoEmpresa = Empresa::where('razon_social', 'like', '%Fabero%')->first() ?? Empresa::first();
+
+        return $faberoEmpresa ? (int) $faberoEmpresa->id : 1;
+    }
+
+    /**
+     * Buscar un tipo de cambio por ID.
+     */
+    public static function buscar_tipo_cambio(int $id): ?TipoCambio
+    {
+        return TipoCambio::find($id);
+    }
+
+    /**
+     * Buscar modelo ComprobanteVenta por ID.
+     */
+    public static function buscar_comprobante(int $id): ?ComprobanteVenta
+    {
+        return ComprobanteVenta::find($id);
+    }
+
+    /**
+     * Marcar manualmente un comprobante de venta como Pagado.
+     */
+    public static function marcar_comprobante_pagado(int $idComprobante): bool
+    {
+        $comprobante = ComprobanteVenta::find($idComprobante);
+        if (! $comprobante || $comprobante->estado?->value === EstadoComprobanteVenta::Anulado->value) {
+            return false;
+        }
+
+        $comprobante->update([
+            'estado' => EstadoComprobanteVenta::Pagado->value,
+        ]);
+
+        return true;
     }
 
     /**
@@ -466,7 +536,7 @@ class ContabilidadVentaData
                 continue;
             }
 
-            $antRow = DB::table('anticipo_planta')->where('id', $idAnticipo)->lockForUpdate()->first();
+            $antRow = DB::table('anticipo_cliente')->where('id', $idAnticipo)->lockForUpdate()->first();
             if (! $antRow) {
                 continue;
             }
@@ -507,9 +577,9 @@ class ContabilidadVentaData
                 ],
             ];
 
-            // Crear transaccion anticipo planta
-            TransaccionAnticipoPlanta::create([
-                'id_anticipo_planta' => $idAnticipo,
+            // Crear transaccion anticipo cliente
+            TransaccionAnticipoCliente::create([
+                'id_anticipo_cliente' => $idAnticipo,
                 'id_comprobante_venta' => $idComprobante,
                 'saldo_actual' => $saldoAnterior,
                 'monto_retirado' => $montoRetirado,
@@ -518,8 +588,8 @@ class ContabilidadVentaData
                 'estado' => EstadoTransaccionAnticipo::Aprobado->value,
             ]);
 
-            // Actualizar saldo_actual y estado en anticipo_planta
-            DB::table('anticipo_planta')->where('id', $idAnticipo)->update([
+            // Actualizar saldo_actual y estado en anticipo_cliente
+            DB::table('anticipo_cliente')->where('id', $idAnticipo)->update([
                 'saldo_actual' => $nuevoSaldo,
                 'estado' => $nuevoEstadoAnticipo,
             ]);
@@ -540,15 +610,15 @@ class ContabilidadVentaData
             return false;
         }
 
-        // Revertir transacciones de anticipo planta
-        $transacciones = TransaccionAnticipoPlanta::where('id_comprobante_venta', $id)->get();
+        // Revertir transacciones de anticipo cliente
+        $transacciones = TransaccionAnticipoCliente::where('id_comprobante_venta', $id)->get();
         foreach ($transacciones as $trans) {
             if ($trans->estado?->value === EstadoTransaccionAnticipo::Aprobado->value || $trans->estado === 'Aprobado') {
-                $anticipo = DB::table('anticipo_planta')->where('id', $trans->id_anticipo_planta)->lockForUpdate()->first();
+                $anticipo = DB::table('anticipo_cliente')->where('id', $trans->id_anticipo_cliente)->lockForUpdate()->first();
                 if ($anticipo) {
                     $saldoActual = (float) $anticipo->saldo_actual;
                     $restituido = round($saldoActual + (float) $trans->monto_retirado, 2);
-                    DB::table('anticipo_planta')->where('id', $trans->id_anticipo_planta)->update([
+                    DB::table('anticipo_cliente')->where('id', $trans->id_anticipo_cliente)->update([
                         'saldo_actual' => $restituido,
                         'estado' => EstadoAnticipoProveedor::ConSaldo->value,
                     ]);
@@ -662,7 +732,7 @@ class ContabilidadVentaData
                 CONCAT(emp_reg.nombre, " ", emp_reg.apellido) AS empleado_registro_nombre,
                 CONCAT(emp_anul.nombre, " ", emp_anul.apellido) AS empleado_anulacion_nombre
             FROM pago_comprobante_venta pg
-            LEFT JOIN cuenta_bancaria_planta_destino cb_planta ON cb_planta.id = pg.id_cuenta_bancaria_planta
+            LEFT JOIN cuenta_bancaria_cliente cb_planta ON cb_planta.id = pg.id_cuenta_bancaria_planta
             LEFT JOIN banco banco_planta ON banco_planta.id = cb_planta.id_banco
             LEFT JOIN cuenta_bancaria_empresa cb_emp ON cb_emp.id = pg.id_cuenta_bancaria_empresa
             LEFT JOIN banco banco_emp ON banco_emp.id = cb_emp.id_banco
@@ -689,14 +759,14 @@ class ContabilidadVentaData
      *
      * @param  array<string,mixed>  $campos
      */
-    public static function registrar_pago(array $campos): int
+    public static function registrar_pago(array $campos, bool $marcarComoPagado = false): int
     {
         $idPago = (int) PagoComprobanteVenta::insertGetId($campos + [
             'es_anulado' => 0,
             'created_at' => now(),
         ]);
 
-        self::recalcular_avances_comprobante((int) $campos['id_comprobante_venta']);
+        self::recalcular_avances_comprobante((int) $campos['id_comprobante_venta'], $marcarComoPagado);
 
         return $idPago;
     }
@@ -729,7 +799,7 @@ class ContabilidadVentaData
     /**
      * Recalcular avance_pago_neto, avance_pago_detraccion y actualizar estado del comprobante.
      */
-    public static function recalcular_avances_comprobante(int $idComprobante): void
+    public static function recalcular_avances_comprobante(int $idComprobante, bool $forzarPagado = false): void
     {
         $comprobante = ComprobanteVenta::find($idComprobante);
         if (! $comprobante || $comprobante->estado?->value === EstadoComprobanteVenta::Anulado->value) {
@@ -754,7 +824,7 @@ class ContabilidadVentaData
         $netoSaldado = ($montoNeto - $avanceNeto) <= 0.01;
         $detraccionSaldada = ($montoDetraccionSoles - $avanceDetraccion) <= 0.01;
 
-        if ($netoSaldado && $detraccionSaldada) {
+        if ($forzarPagado || ($netoSaldado && $detraccionSaldada)) {
             $nuevoEstado = EstadoComprobanteVenta::Pagado;
         } elseif ($avanceNeto > 0.001 || $avanceDetraccion > 0.001) {
             $nuevoEstado = EstadoComprobanteVenta::EnProceso;

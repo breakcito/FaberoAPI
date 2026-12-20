@@ -5,52 +5,75 @@ namespace App\Modules\ProgramacionDespachos\Data;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\EstadoGuiaPrimerTramo;
 use App\Shared\Enums\_Generic\Periodo;
+use App\Shared\Enums\_Generic\TipoRemitente;
 use App\Shared\Enums\ContabilidadCompra\EstadoComprobanteCompra;
 use App\Shared\Helpers\CamposBloqueadosHelper;
 use App\Shared\Helpers\CorrelativoHelper;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ProgramacionDespachosData
 {
     /**
-     * Listar despachos con filtros opcionales por planta destino, empresa y rango de fechas.
+     * Verifica si la columna `despacho.fecha_hora_fin` existe en la BD actual
+     * (está en `ejecuta-tu.sql` y puede aún no haberse aplicado).
+     */
+    public static function has_fecha_hora_fin_column(): bool
+    {
+        return Schema::hasColumn('despacho', 'fecha_hora_fin');
+    }
+
+    /**
+     * Listar despachos con filtros opcionales por cliente, empresa y rango de fechas.
      *
-     * @param  array{id_planta_destino?: int|null, id_empresa?: int|null, fecha_inicio?: string|null, fecha_fin?: string|null}  $filtros
+     * @param  array{id_cliente?: int|null, id_empresa?: int|null, fecha_inicio?: string|null, fecha_fin?: string|null}  $filtros
      * @return array<object>
      */
     public static function get_despachos(array $filtros = []): array
     {
-        $sql = '
+        $selectFechaFin = self::has_fecha_hora_fin_column()
+            ? 'd.fecha_hora_fin'
+            : 'NULL AS fecha_hora_fin';
+
+        $sql = "
         SELECT
             d.id,
-            d.id_planta_destino,
-            pd.razon_social AS planta_destino_razon_social,
-            pd.ruc AS planta_destino_ruc,
+            d.id_cliente,
+            c.razon_social AS cliente_razon_social,
+            c.ruc AS cliente_ruc,
+            d.id_punto_destino,
+            pg.direccion AS punto_destino_direccion,
             d.id_empresa,
             e.razon_social AS empresa_razon_social,
             d.id_empleado_registro,
-            CONCAT(emp_reg.nombre, " ", emp_reg.apellido) AS empleado_registro_nombre,
+            CONCAT(emp_reg.nombre, ' ', emp_reg.apellido) AS empleado_registro_nombre,
             d.id_empleado_anulacion,
             d.fecha_hora_anulacion,
+            d.id_empleado_fin,
+            CONCAT(emp_fin.nombre, ' ', emp_fin.apellido) AS empleado_fin_nombre,
+            d.esta_finalizado,
+            {$selectFechaFin},
             d.correlativo,
             d.numero_correlativo,
             d.es_anulado,
             d.created_at,
-            (SELECT COUNT(*) FROM distribucion WHERE id_despacho = d.id) AS total_distribuciones,
+            (SELECT COUNT(*) FROM recepcion_unidad ru WHERE ru.id_despacho = d.id) AS total_distribuciones,
             (SELECT COALESCE(SUM(peso_tomado), 0) FROM despacho_detalle WHERE id_despacho = d.id) AS peso_total_tomado,
             (SELECT COALESCE(SUM(peso_actual), 0) FROM despacho_detalle WHERE id_despacho = d.id) AS peso_total_pendiente
         FROM despacho d
-        INNER JOIN planta_destino pd ON pd.id = d.id_planta_destino
+        INNER JOIN cliente c ON c.id = d.id_cliente
+        LEFT JOIN punto_guia pg ON pg.id = d.id_punto_destino
         LEFT JOIN empresa e ON e.id = d.id_empresa
         LEFT JOIN empleado emp_reg ON emp_reg.id = d.id_empleado_registro
+        LEFT JOIN empleado emp_fin ON emp_fin.id = d.id_empleado_fin
         WHERE 1 = 1
-        ';
+        ";
 
         $params = [];
 
-        if (! empty($filtros['id_planta_destino'])) {
-            $sql .= ' AND d.id_planta_destino = :id_planta_destino';
-            $params['id_planta_destino'] = (int) $filtros['id_planta_destino'];
+        if (! empty($filtros['id_cliente'])) {
+            $sql .= ' AND d.id_cliente = :id_cliente';
+            $params['id_cliente'] = (int) $filtros['id_cliente'];
         }
 
         if (! empty($filtros['id_empresa'])) {
@@ -74,11 +97,19 @@ class ProgramacionDespachosData
 
         foreach ($results as $row) {
             $row->id = (int) $row->id;
-            $row->id_planta_destino = (int) $row->id_planta_destino;
+            $row->id_cliente = (int) $row->id_cliente;
+            $row->id_punto_destino = $row->id_punto_destino !== null ? (int) $row->id_punto_destino : null;
+            $row->punto_destino_direccion = $row->punto_destino_direccion !== null ? (string) $row->punto_destino_direccion : null;
             $row->id_empresa = $row->id_empresa !== null ? (int) $row->id_empresa : null;
             $row->empresa_razon_social = $row->empresa_razon_social !== null ? (string) $row->empresa_razon_social : null;
             $row->id_empleado_registro = (int) $row->id_empleado_registro;
             $row->id_empleado_anulacion = $row->id_empleado_anulacion !== null ? (int) $row->id_empleado_anulacion : null;
+            $row->id_empleado_fin = $row->id_empleado_fin !== null ? (int) $row->id_empleado_fin : null;
+            $row->empleado_fin_nombre = $row->empleado_fin_nombre !== null && trim((string) $row->empleado_fin_nombre) !== ''
+                ? trim((string) $row->empleado_fin_nombre)
+                : null;
+            $row->esta_finalizado = (int) ($row->esta_finalizado ?? 0) === 1;
+            $row->fecha_hora_fin = $row->fecha_hora_fin !== null ? (string) $row->fecha_hora_fin : null;
             $row->numero_correlativo = (int) $row->numero_correlativo;
             $row->es_anulado = (int) $row->es_anulado === 1;
             $row->total_distribuciones = (int) $row->total_distribuciones;
@@ -90,38 +121,51 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Obtener el detalle completo de un despacho: cabecera, detalles, distribuciones y cada distribución con sus detalles y la recepción_unidad relacionada.
+     * Obtener el detalle completo de un despacho: cabecera, detalles y sus
+     * unidades de despacho (`recepcion_unidad` con `id_despacho = d.id`).
      *
      * @return array<string, mixed>|null
      */
     public static function get_despacho_full(int $id): ?array
     {
-        $sqlDespacho = '
+        $selectFechaFin = self::has_fecha_hora_fin_column()
+            ? 'd.fecha_hora_fin'
+            : 'NULL AS fecha_hora_fin';
+
+        $sqlDespacho = "
         SELECT
             d.id,
-            d.id_planta_destino,
-            pd.razon_social AS planta_destino_razon_social,
-            pd.ruc AS planta_destino_ruc,
+            d.id_cliente,
+            c.razon_social AS cliente_razon_social,
+            c.ruc AS cliente_ruc,
+            d.id_punto_destino,
+            pg.direccion AS punto_destino_direccion,
             d.id_empresa,
             e.razon_social AS empresa_razon_social,
             e.ruc AS empresa_ruc,
             d.id_empleado_registro,
-            CONCAT(emp_reg.nombre, " ", emp_reg.apellido) AS empleado_registro_nombre,
+            CONCAT(emp_reg.nombre, ' ', emp_reg.apellido) AS empleado_registro_nombre,
             d.id_empleado_anulacion,
-            CONCAT(emp_anu.nombre, " ", emp_anu.apellido) AS empleado_anulacion_nombre,
+            CONCAT(emp_anu.nombre, ' ', emp_anu.apellido) AS empleado_anulacion_nombre,
             d.fecha_hora_anulacion,
+            d.id_empleado_fin,
+            CONCAT(emp_fin.nombre, ' ', emp_fin.apellido) AS empleado_fin_nombre,
+            d.esta_finalizado,
+            {$selectFechaFin},
             d.correlativo,
             d.numero_correlativo,
             d.es_anulado,
             d.created_at
         FROM despacho d
-        INNER JOIN planta_destino pd ON pd.id = d.id_planta_destino
+        INNER JOIN cliente c ON c.id = d.id_cliente
+        LEFT JOIN punto_guia pg ON pg.id = d.id_punto_destino
         LEFT JOIN empresa e ON e.id = d.id_empresa
         LEFT JOIN empleado emp_reg ON emp_reg.id = d.id_empleado_registro
         LEFT JOIN empleado emp_anu ON emp_anu.id = d.id_empleado_anulacion
+        LEFT JOIN empleado emp_fin ON emp_fin.id = d.id_empleado_fin
         WHERE d.id = :id
         LIMIT 1
-        ';
+        ";
 
         $cabecera = DB::selectOne($sqlDespacho, ['id' => $id]);
         if (! $cabecera) {
@@ -129,12 +173,20 @@ class ProgramacionDespachosData
         }
 
         $cabecera->id = (int) $cabecera->id;
-        $cabecera->id_planta_destino = (int) $cabecera->id_planta_destino;
+        $cabecera->id_cliente = (int) $cabecera->id_cliente;
+        $cabecera->id_punto_destino = $cabecera->id_punto_destino !== null ? (int) $cabecera->id_punto_destino : null;
+        $cabecera->punto_destino_direccion = $cabecera->punto_destino_direccion !== null ? (string) $cabecera->punto_destino_direccion : null;
         $cabecera->id_empresa = $cabecera->id_empresa !== null ? (int) $cabecera->id_empresa : null;
         $cabecera->empresa_razon_social = $cabecera->empresa_razon_social !== null ? (string) $cabecera->empresa_razon_social : null;
         $cabecera->empresa_ruc = $cabecera->empresa_ruc !== null ? (string) $cabecera->empresa_ruc : null;
         $cabecera->id_empleado_registro = (int) $cabecera->id_empleado_registro;
         $cabecera->id_empleado_anulacion = $cabecera->id_empleado_anulacion !== null ? (int) $cabecera->id_empleado_anulacion : null;
+        $cabecera->id_empleado_fin = $cabecera->id_empleado_fin !== null ? (int) $cabecera->id_empleado_fin : null;
+        $cabecera->empleado_fin_nombre = $cabecera->empleado_fin_nombre !== null && trim((string) $cabecera->empleado_fin_nombre) !== ''
+            ? trim((string) $cabecera->empleado_fin_nombre)
+            : null;
+        $cabecera->esta_finalizado = (int) ($cabecera->esta_finalizado ?? 0) === 1;
+        $cabecera->fecha_hora_fin = $cabecera->fecha_hora_fin !== null ? (string) $cabecera->fecha_hora_fin : null;
         $cabecera->numero_correlativo = (int) $cabecera->numero_correlativo;
         $cabecera->es_anulado = (int) $cabecera->es_anulado === 1;
 
@@ -185,9 +237,9 @@ class ProgramacionDespachosData
             (
                 SELECT COUNT(*)
                 FROM distribucion_detalle ddt
-                INNER JOIN distribucion di ON di.id = ddt.id_distribucion
+                INNER JOIN recepcion_unidad ru ON ru.id = ddt.id_recepcion_unidad
                 WHERE ddt.id_despacho_detalle = dd.id
-                  AND di.fecha_llegada_cliente IS NOT NULL
+                  AND ru.fecha_llegada_cliente IS NOT NULL
                   AND ddt.ley_oro_cliente IS NOT NULL
                   AND ddt.ley_plata_cliente IS NOT NULL
             ) AS total_distribuciones_con_leyes
@@ -226,28 +278,29 @@ class ProgramacionDespachosData
             $d->puede_confirmar_leyes = $d->total_distribuciones > 0 && ($d->total_distribuciones === $d->total_distribuciones_con_leyes);
         }
 
-        $sqlDistribuciones = '
+        $sqlUnidades = "
         SELECT
-            di.id,
-            di.id_despacho,
-            di.id_sucursal,
-            s.nombre AS sucursal_nombre,
-            di.id_empresa_transporte,
-            et.razon_social AS empresa_transporte_razon_social,
-            di.id_vehiculo,
-            v.placa AS vehiculo_placa,
-            di.id_empresa_transporte_carreta,
-            et2.razon_social AS empresa_transporte_carreta_razon_social,
-            di.id_vehiculo_carreta,
-            v2.placa AS vehiculo_carreta_placa,
-            di.id_empleado_registro,
-            CONCAT(emp_reg.nombre, " ", emp_reg.apellido) AS empleado_registro_nombre,
-            di.fecha_estimada_llegada,
-            di.fecha_llegada_cliente,
-            di.log_cambios,
-            di.estado,
-            di.created_at,
+            ru.id,
             ru.id AS id_recepcion_unidad,
+            ru.id_despacho,
+            ru.id_sucursal,
+            s.nombre AS sucursal_nombre,
+            ru.id_empresa_transporte,
+            et.razon_social AS empresa_transporte_razon_social,
+            ru.id_vehiculo,
+            v.placa AS vehiculo_placa,
+            v2.id_empresa_transporte AS id_empresa_transporte_carreta,
+            et2.razon_social AS empresa_transporte_carreta_razon_social,
+            ru.id_vehiculo_carreta,
+            v2.placa AS vehiculo_carreta_placa,
+            ru.id_empleado_autoriza AS id_empleado_registro,
+            CONCAT(emp_reg.nombre, ' ', emp_reg.apellido) AS empleado_registro_nombre,
+            ru.fecha_estimada_llegada,
+            ru.fecha_llegada_cliente,
+            ru.log_cambios,
+            ru.estado_despacho AS estado,
+            ru.estado_despacho,
+            ru.created_at,
             ru.estado AS recepcion_estado,
             ru.estado_pesaje AS recepcion_estado_pesaje,
             ru.estado_salida AS recepcion_estado_salida,
@@ -255,46 +308,45 @@ class ProgramacionDespachosData
             ru.fecha_hora_salida AS recepcion_fecha_hora_salida,
             tv.nombre AS tipo_vehiculo_nombre,
             c.id AS id_conductor,
-            CONCAT(c.nombre, " ", c.apellido) AS conductor_nombre_completo
-        FROM distribucion di
-        LEFT JOIN sucursal s ON s.id = di.id_sucursal
-        LEFT JOIN empresa_transporte et ON et.id = di.id_empresa_transporte
-        LEFT JOIN vehiculo v ON v.id = di.id_vehiculo
-        LEFT JOIN empresa_transporte et2 ON et2.id = di.id_empresa_transporte_carreta
-        LEFT JOIN vehiculo v2 ON v2.id = di.id_vehiculo_carreta
-        LEFT JOIN empleado emp_reg ON emp_reg.id = di.id_empleado_registro
-        LEFT JOIN recepcion_unidad ru ON ru.id_distribucion = di.id
+            CONCAT(c.nombre, ' ', c.apellido) AS conductor_nombre_completo
+        FROM recepcion_unidad ru
+        LEFT JOIN sucursal s ON s.id = ru.id_sucursal
+        LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
+        LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
+        LEFT JOIN vehiculo v2 ON v2.id = ru.id_vehiculo_carreta
+        LEFT JOIN empresa_transporte et2 ON et2.id = v2.id_empresa_transporte
+        LEFT JOIN empleado emp_reg ON emp_reg.id = ru.id_empleado_autoriza
         LEFT JOIN tipo_vehiculo tv ON tv.id = ru.id_tipo_vehiculo
         LEFT JOIN conductor c ON c.id = ru.id_conductor
-        WHERE di.id_despacho = :id
-        ORDER BY di.created_at DESC
-        ';
+        WHERE ru.id_despacho = :id
+        ORDER BY ru.created_at DESC
+        ";
 
-        $distribucionesRaw = DB::select($sqlDistribuciones, ['id' => $id]);
+        $unidadesRaw = DB::select($sqlUnidades, ['id' => $id]);
 
-        foreach ($distribucionesRaw as $dist) {
-            $dist->id = (int) $dist->id;
-            $dist->id_despacho = (int) $dist->id_despacho;
-            $dist->id_sucursal = $dist->id_sucursal !== null ? (int) $dist->id_sucursal : null;
-            $dist->id_empresa_transporte = (int) $dist->id_empresa_transporte;
-            $dist->id_vehiculo = (int) $dist->id_vehiculo;
-            $dist->id_empresa_transporte_carreta = $dist->id_empresa_transporte_carreta !== null ? (int) $dist->id_empresa_transporte_carreta : null;
-            $dist->id_vehiculo_carreta = $dist->id_vehiculo_carreta !== null ? (int) $dist->id_vehiculo_carreta : null;
-            $dist->id_empleado_registro = (int) $dist->id_empleado_registro;
-            $dist->log_cambios = $dist->log_cambios ? json_decode($dist->log_cambios, true) : null;
-            $dist->id_recepcion_unidad = $dist->id_recepcion_unidad !== null ? (int) $dist->id_recepcion_unidad : null;
-            $dist->id_conductor = $dist->id_conductor !== null ? (int) $dist->id_conductor : null;
-            $dist->capacidad_vehiculo = self::get_capacidad_vehiculo((int) $dist->id_vehiculo);
+        foreach ($unidadesRaw as $u) {
+            $u->id = (int) $u->id;
+            $u->id_recepcion_unidad = (int) $u->id_recepcion_unidad;
+            $u->id_despacho = (int) $u->id_despacho;
+            $u->id_sucursal = $u->id_sucursal !== null ? (int) $u->id_sucursal : null;
+            $u->id_empresa_transporte = $u->id_empresa_transporte !== null ? (int) $u->id_empresa_transporte : null;
+            $u->id_vehiculo = $u->id_vehiculo !== null ? (int) $u->id_vehiculo : null;
+            $u->id_empresa_transporte_carreta = $u->id_empresa_transporte_carreta !== null ? (int) $u->id_empresa_transporte_carreta : null;
+            $u->id_vehiculo_carreta = $u->id_vehiculo_carreta !== null ? (int) $u->id_vehiculo_carreta : null;
+            $u->id_empleado_registro = $u->id_empleado_registro !== null ? (int) $u->id_empleado_registro : null;
+            $u->log_cambios = $u->log_cambios ? json_decode($u->log_cambios, true) : null;
+            $u->id_conductor = $u->id_conductor !== null ? (int) $u->id_conductor : null;
+            $u->capacidad_vehiculo = $u->id_vehiculo !== null ? self::get_capacidad_vehiculo((int) $u->id_vehiculo) : null;
         }
 
-        $distIds = array_column($distribucionesRaw, 'id');
-        $distribucionesDetalle = [];
-        if (! empty($distIds)) {
-            $placeholders = implode(',', array_fill(0, count($distIds), '?'));
-            $sqlDetallesDist = "
+        $unidadIds = array_column($unidadesRaw, 'id');
+        $detallesPorUnidad = [];
+        if (! empty($unidadIds)) {
+            $placeholders = implode(',', array_fill(0, count($unidadIds), '?'));
+            $sqlDetallesUnidad = "
             SELECT
                 ddt.id,
-                ddt.id_distribucion,
+                ddt.id_recepcion_unidad,
                 ddt.id_despacho_detalle,
                 ddt.numero_particion,
                 ddt.peso_tomado,
@@ -304,6 +356,9 @@ class ProgramacionDespachosData
                 ddt.peso_bruto,
                 ddt.fecha_hora_peso_bruto,
                 ddt.peso_neto,
+                ddt.peso_tara_confirmado,
+                ddt.peso_bruto_confirmado,
+                ddt.observaciones,
                 ddt.peso_neto_cliente,
                 ddt.codigo_cliente,
                 ddt.ley_oro_cliente,
@@ -327,13 +382,13 @@ class ProgramacionDespachosData
             LEFT JOIN blending b ON b.id = dd.id_blending
             LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
             LEFT JOIN ticket_balanza tb ON tb.id = ddt.id_ticket_balanza
-            WHERE ddt.id_distribucion IN ($placeholders)
+            WHERE ddt.id_recepcion_unidad IN ($placeholders)
             ORDER BY ddt.id ASC
             ";
-            $rows = DB::select($sqlDetallesDist, $distIds);
+            $rows = DB::select($sqlDetallesUnidad, $unidadIds);
             foreach ($rows as $row) {
                 $row->id = (int) $row->id;
-                $row->id_distribucion = (int) $row->id_distribucion;
+                $row->id_recepcion_unidad = (int) $row->id_recepcion_unidad;
                 $row->id_despacho_detalle = (int) $row->id_despacho_detalle;
                 $row->numero_particion = $row->numero_particion !== null ? (int) $row->numero_particion : null;
                 $row->peso_tomado = (float) $row->peso_tomado;
@@ -343,6 +398,8 @@ class ProgramacionDespachosData
                 $row->peso_bruto = $row->peso_bruto !== null ? (float) $row->peso_bruto : null;
                 $row->fecha_hora_peso_bruto = $row->fecha_hora_peso_bruto !== null ? (string) $row->fecha_hora_peso_bruto : null;
                 $row->peso_neto = $row->peso_neto !== null ? (float) $row->peso_neto : null;
+                $row->peso_tara_confirmado = (bool) ($row->peso_tara_confirmado ?? false);
+                $row->peso_bruto_confirmado = (bool) ($row->peso_bruto_confirmado ?? false);
                 $row->lote_ley_humedad = $row->lote_ley_humedad !== null ? (float) $row->lote_ley_humedad : null;
                 $row->lote_ley_oro = $row->lote_ley_oro !== null ? (float) $row->lote_ley_oro : null;
                 $row->lote_ley_plata = $row->lote_ley_plata !== null ? (float) $row->lote_ley_plata : null;
@@ -357,72 +414,69 @@ class ProgramacionDespachosData
                 $row->ley_oro_cliente = $row->ley_oro_cliente !== null ? (float) $row->ley_oro_cliente : null;
                 $row->ley_plata_cliente = $row->ley_plata_cliente !== null ? (float) $row->ley_plata_cliente : null;
                 $row->ley_humedad_cliente = $row->ley_humedad_cliente !== null ? (float) $row->ley_humedad_cliente : null;
-                $distribucionesDetalle[$row->id_distribucion][] = $row;
+                $detallesPorUnidad[$row->id_recepcion_unidad][] = $row;
             }
         }
 
-        // Guia Segundo Tramo: lookup en lote por id_distribucion. Solo activas
-        // (las anuladas/elimidadas NO aparecen en la respuesta para no
-        // romper el flujo del frontend). Una distribución puede tener a lo
-        // sumo una guía activa gracias al CHECK del Service al crear.
-        $guiasSegundoTramoPorDist = [];
-        if (! empty($distIds)) {
-            $placeholdersGuias = implode(',', array_fill(0, count($distIds), '?'));
+        // Guías de salida (tabla unificada `guia`, momento = 'Salida').
+        $guiasPorUnidad = [];
+        if (! empty($unidadIds)) {
+            $placeholdersGuias = implode(',', array_fill(0, count($unidadIds), '?'));
             $guiasRows = DB::select(
-                "SELECT gst.*, CONCAT(emp.nombre, ' ', emp.apellido) AS empleado_registro_nombre
-                 FROM guia_segundo_tramo gst
-                 LEFT JOIN empleado emp ON emp.id = gst.id_empleado_reistro
-                 WHERE gst.id_ditribucion IN ($placeholdersGuias)
-                   AND gst.estado <> 'Eliminado'
-                 ORDER BY gst.created_at DESC",
-                $distIds,
+                "SELECT g.*, CONCAT(emp.nombre, ' ', emp.apellido) AS empleado_registro_nombre,
+                        pg.direccion AS punto_destino_direccion
+                 FROM guia g
+                 LEFT JOIN empleado emp ON emp.id = g.id_empleado_registro
+                 LEFT JOIN punto_guia pg ON pg.id = g.id_punto_destino
+                 WHERE g.id_recepcion_unidad IN ($placeholdersGuias)
+                   AND g.momento = 'Salida'
+                   AND g.estado NOT IN ('Eliminado', 'Anulado')
+                 ORDER BY g.created_at DESC, g.id DESC",
+                $unidadIds,
             );
             foreach ($guiasRows as $g) {
-                $idDist = (int) $g->id_ditribucion;
-                // Si una distribución tuviera >1 activa (no debería pasar), gana la más reciente.
-                if (isset($guiasSegundoTramoPorDist[$idDist])) {
+                $idRu = (int) $g->id_recepcion_unidad;
+                if (isset($guiasPorUnidad[$idRu])) {
                     continue;
                 }
                 $g->id = (int) $g->id;
-                $g->id_ditribucion = (int) $g->id_ditribucion;
-                $g->id_empleado_reistro = $g->id_empleado_reistro !== null
-                    ? (int) $g->id_empleado_reistro
+                $g->id_recepcion_unidad = $idRu;
+                $g->id_empleado_registro = $g->id_empleado_registro !== null ? (int) $g->id_empleado_registro : null;
+                $g->id_punto_origen = $g->id_punto_origen !== null ? (int) $g->id_punto_origen : null;
+                $g->id_punto_destino = $g->id_punto_destino !== null ? (int) $g->id_punto_destino : null;
+                $g->id_empresa_emisora = $g->id_empresa_emisora !== null ? (int) $g->id_empresa_emisora : null;
+                $g->id_cliente_emisor = $g->id_cliente_emisor !== null ? (int) $g->id_cliente_emisor : null;
+                $g->id_remitente = $g->id_cliente_emisor ?? $g->id_empresa_emisora ?? null;
+                $g->tipo_remitente = $g->id_cliente_emisor !== null
+                    ? TipoRemitente::PlantaDestino->value
+                    : ($g->id_empresa_emisora !== null ? TipoRemitente::Empresa->value : null);
+                $g->sin_guia_transportista = (bool) ($g->sin_guia_transportista ?? false);
+                $g->documentos = isset($g->documentos) && is_string($g->documentos)
+                    ? (json_decode($g->documentos, true) ?: null)
                     : null;
-                $g->id_empresa = $g->id_empresa !== null ? (int) $g->id_empresa : null;
-                $g->id_planta_destino = $g->id_planta_destino !== null ? (int) $g->id_planta_destino : null;
-                // Campos derivados (de FK a empresa/planta) que el modal necesita
-                // para pre-rellenar el Select de Remitente y el switch Empresa/Planta.
-                // Replicamos la lógica de GuiaSegundoTramoData::hydrate() para no
-                // duplicarla como public.
-                $g->id_remitente = $g->id_planta_destino ?? $g->id_empresa ?? null;
-                $g->tipo_remitente = $g->id_planta_destino !== null
-                    ? \App\Shared\Enums\_Generic\TipoRemitente::PlantaDestino->value
-                    : ($g->id_empresa !== null ? \App\Shared\Enums\_Generic\TipoRemitente::Empresa->value : null);
-                $g->sin_guia_transportista = (bool) $g->sin_guia_transportista;
-                $g->documentos = isset($g->documentos) ? json_decode($g->documentos, true) ?? null : null;
-                $g->log_cambios = isset($g->log_cambios) ? json_decode($g->log_cambios, true) ?? [] : [];
-                $guiasSegundoTramoPorDist[$idDist] = (array) $g;
+                $g->log_cambios = [];
+                $guiasPorUnidad[$idRu] = (array) $g;
             }
         }
 
-        foreach ($distribucionesRaw as $dist) {
-            $dist->detalles = $distribucionesDetalle[$dist->id] ?? [];
-            $dist->guia_segundo_tramo = $guiasSegundoTramoPorDist[$dist->id] ?? null;
+        foreach ($unidadesRaw as $u) {
+            $u->detalles = $detallesPorUnidad[$u->id] ?? [];
+            $u->guia_segundo_tramo = $guiasPorUnidad[$u->id] ?? null;
         }
 
         return [
             'cabecera' => (array) $cabecera,
             'detalles' => array_map(static fn ($d) => (array) $d, $detalles),
-            'distribuciones' => array_map(static fn ($d) => (array) $d, $distribucionesRaw),
+            'distribuciones' => array_map(static fn ($u) => (array) $u, $unidadesRaw),
         ];
     }
 
     /**
      * Obtener la capacidad (TN) de un vehículo para validaciones de advertencia.
      */
-    public static function get_capacidad_vehiculo(int $id_vehiculo): ?float
+    public static function get_capacidad_vehiculo(int $idVehiculo): ?float
     {
-        $row = DB::selectOne('SELECT capacidad FROM vehiculo WHERE id = :id', ['id' => $id_vehiculo]);
+        $row = DB::selectOne('SELECT capacidad FROM vehiculo WHERE id = :id', ['id' => $idVehiculo]);
         if (! $row || $row->capacidad === null) {
             return null;
         }
@@ -434,41 +488,24 @@ class ProgramacionDespachosData
      * Listar lotes y blendings disponibles para despacho.
      *
      * Reglas para LOTES:
-     *   - LOTE sin particiones: debe tener una `lote_guia` directa (no a partición)
-     *     apuntando a una `guia_primer_tramo` no anulada.
-     *   - El lote debe estar valorizado en al menos un elemento: la cadena
-     *     `valorizacion_compramineral_detalle → valorizacion_compra → comprobante_compra`
-     *     debe tener al menos un comprobante con `estado <> 'Anulado'`
-     *     (EnEspera, EnProceso o Pagado).
-     *   - Ninguno de los comprobantes vinculados al lote (directos o por
-     *     particiones) puede estar en estado 'Anulado'. Esto se valida con
-     *     un `NOT EXISTS` que recorre TODAS las valorizaciones del lote.
-     *   - LOTE con particiones: TODAS las particiones activas deben tener una
-     *     `lote_guia` apuntando a una `guia_primer_tramo` no anulada (validado
-     *     con `NOT EXISTS` separado, ya no con HAVING COUNT). Ademas requiere
-     *     al menos una valorizacion con comprobante no-anulado (a nivel del lote,
-     *     no de cada particion).
-     *   - `peso_neto` devuelto es SIEMPRE `peso_neto_oficial` (sin fallback a
-     *     `peso_neto`).
+     *   - Estado activo, validado (`esta_validado = 1`) y valorizado (`esta_valorizado = 1`).
+     *   - Lote COMPLETO (nunca parcialmente usado): `ABS(COALESCE(lm.peso_actual, lm.peso_neto) - lm.peso_neto) < 0.001`.
+     *   - Sin particiones: debe tener `lote_guia` directa apuntando a `guia` no anulada/eliminada.
+     *   - Con particiones: todas las particiones activas deben tener `lote_guia` -> `guia` no anulada/eliminada.
+     *   - Al menos un `comprobante_compra` no anulado (via `valorizacion_compramineral_detalle.id_lote_mineral`)
+     *     y ningún `comprobante_compra` anulado vinculado al lote.
      *
-     * Reglas para BLENDING (sin cambios):
-     *   - Cualquier blending con `peso_actual > 0`.
+     * Reglas para BLENDING:
+     *   - Confirmado (`b.esta_confirmado = 1`).
+     *   - Completo (`b.peso_neto > 0` y `ABS(COALESCE(b.peso_actual, b.peso_neto) - b.peso_neto) < 0.001`).
      *
-     * NO se excluyen lotes ya despachados (la regla original del docblock
-     * sobre `despacho_detalle` con despacho no anulado queda comentada en este
-     * modulo hasta que se requiera).
-     *
-     * Si llega `id_empresa`, el resultado se filtra a lotes/blendings cuya
-     * `id_empresa` coincida (defensa + UX: el dropdown del modal solo muestra
-     * items de la empresa seleccionada).
-     *
-     * @return array<int, object>
+     * @return array<int, array<string, mixed>>
      */
     public static function get_items_disponibles(?int $idEmpresa = null): array
     {
-        $sqlLotesSinParticion = '
+        $sqlLotesSinParticion = "
         SELECT
-            "LOTE" AS tipo_item,
+            'LOTE' AS tipo_item,
             lm.id AS id_lote_mineral,
             NULL AS id_blending,
             lm.id_empresa,
@@ -485,35 +522,35 @@ class ProgramacionDespachosData
         INNER JOIN lote_guia lg
             ON lg.id_lote_mineral = lm.id
             AND lg.id_particion_lote_mineral IS NULL
-        INNER JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
-        INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_lote_guia = lg.id
+        INNER JOIN guia g ON g.id = lg.id_guia
+        INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_lote_mineral = lm.id
         INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
         INNER JOIN comprobante_compra cc ON cc.id_valorizacion_compra = vc.id
         LEFT JOIN empresa e ON e.id = lm.id_empresa
         LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
         WHERE lm.tiene_particion = 0
-          AND lm.peso_actual > 0
           AND lm.esta_validado = 1
+          AND lm.esta_valorizado = 1
           AND lm.estado = :estado_activo_lote
-          AND COALESCE(gpt.estado, :estado_activo_gpt) <> :estado_anulado
+          AND COALESCE(g.estado, :estado_activo_g) NOT IN (:estado_anulado, :estado_eliminado)
           AND cc.estado <> :estado_anulado_comprobante
           AND lm.peso_neto IS NOT NULL
           AND lm.peso_neto > 0
+          AND ABS(COALESCE(lm.peso_actual, lm.peso_neto) - lm.peso_neto) < 0.001
           AND NOT EXISTS (
               SELECT 1
               FROM valorizacion_compramineral_detalle vcd2
               INNER JOIN valorizacion_compra vc2 ON vc2.id = vcd2.id_valorizacion_compra
               INNER JOIN comprobante_compra cc2 ON cc2.id_valorizacion_compra = vc2.id
-              INNER JOIN lote_guia lg2 ON lg2.id = vcd2.id_lote_guia
-              WHERE lg2.id_lote_mineral = lm.id
+              WHERE vcd2.id_lote_mineral = lm.id
                 AND cc2.estado = :estado_anulado_comprobante_subq
           )
         GROUP BY lm.id
-        ';
+        ";
 
-        $sqlLotesConParticion = '
+        $sqlLotesConParticion = "
         SELECT
-            "LOTE" AS tipo_item,
+            'LOTE' AS tipo_item,
             lm.id AS id_lote_mineral,
             NULL AS id_blending,
             lm.id_empresa,
@@ -535,22 +572,21 @@ class ProgramacionDespachosData
                 WHERE p_all.id_lote_mineral = lm.id
                   AND p_all.estado = :estado_activo_part_in
             ))
-        INNER JOIN guia_primer_tramo gpt ON gpt.id = lg.id_guia_primer_tramo
-        INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_lote_guia = lg.id
+        INNER JOIN guia g ON g.id = lg.id_guia
+        INNER JOIN valorizacion_compramineral_detalle vcd ON vcd.id_lote_mineral = lm.id
         INNER JOIN valorizacion_compra vc ON vc.id = vcd.id_valorizacion_compra
         INNER JOIN comprobante_compra cc ON cc.id_valorizacion_compra = vc.id
         LEFT JOIN empresa e ON e.id = lm.id_empresa
         LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
         WHERE lm.tiene_particion = 1
-          AND lm.peso_actual > 0
           AND lm.esta_validado = 1
+          AND lm.esta_valorizado = 1
           AND lm.estado = :estado_activo_lote
-          AND COALESCE(gpt.estado, :estado_activo_gpt) <> :estado_anulado
+          AND COALESCE(g.estado, :estado_activo_g) NOT IN (:estado_anulado, :estado_eliminado)
           AND cc.estado <> :estado_anulado_comprobante
           AND lm.peso_neto IS NOT NULL
           AND lm.peso_neto > 0
-          -- (1) TODAS las particiones activas deben tener al menos una lote_guia
-          --     con guia_primer_tramo no anulada.
+          AND ABS(COALESCE(lm.peso_actual, lm.peso_neto) - lm.peso_neto) < 0.001
           AND NOT EXISTS (
               SELECT 1
               FROM particion_lote_mineral p
@@ -559,37 +595,25 @@ class ProgramacionDespachosData
                 AND NOT EXISTS (
                     SELECT 1
                     FROM lote_guia lg_check
-                    INNER JOIN guia_primer_tramo gpt_check
-                        ON gpt_check.id = lg_check.id_guia_primer_tramo
+                    INNER JOIN guia g_check ON g_check.id = lg_check.id_guia
                     WHERE lg_check.id_particion_lote_mineral = p.id
-                      AND COALESCE(gpt_check.estado, :estado_activo_gpt_subq) <> :estado_anulado_subq
+                      AND COALESCE(g_check.estado, :estado_activo_g_subq) NOT IN (:estado_anulado_subq, :estado_eliminado_subq)
                 )
           )
-          -- (2) Ningun comprobante vinculado al lote (directo o por particion)
-          --     puede estar en estado Anulado.
           AND NOT EXISTS (
               SELECT 1
               FROM valorizacion_compramineral_detalle vcd2
               INNER JOIN valorizacion_compra vc2 ON vc2.id = vcd2.id_valorizacion_compra
               INNER JOIN comprobante_compra cc2 ON cc2.id_valorizacion_compra = vc2.id
-              INNER JOIN lote_guia lg2 ON lg2.id = vcd2.id_lote_guia
-              WHERE (
-                  lg2.id_lote_mineral = lm.id
-                  OR lg2.id_particion_lote_mineral IN (
-                      SELECT p_all.id
-                      FROM particion_lote_mineral p_all
-                      WHERE p_all.id_lote_mineral = lm.id
-                        AND p_all.estado = :estado_activo_part_count_subq2
-                  )
-              )
-              AND cc2.estado = :estado_anulado_comprobante_subq
+              WHERE vcd2.id_lote_mineral = lm.id
+                AND cc2.estado = :estado_anulado_comprobante_subq
           )
         GROUP BY lm.id
-        ';
+        ";
 
-        $sqlBlendings = '
+        $sqlBlendings = "
         SELECT
-            "BLENDING" AS tipo_item,
+            'BLENDING' AS tipo_item,
             NULL AS id_lote_mineral,
             b.id AS id_blending,
             b.id_empresa,
@@ -604,17 +628,22 @@ class ProgramacionDespachosData
             NULL AS proveedor_razon_social
         FROM blending b
         LEFT JOIN empresa e ON e.id = b.id_empresa
-        WHERE b.peso_actual > 0
-        ';
+        WHERE b.esta_confirmado = 1
+          AND b.peso_neto IS NOT NULL
+          AND b.peso_neto > 0
+          AND ABS(COALESCE(b.peso_actual, b.peso_neto) - b.peso_neto) < 0.001
+        ";
 
         $estadoActivo = EstadoBase::Activo->value;
         $estadoAnulado = EstadoGuiaPrimerTramo::Anulado->value;
+        $estadoEliminado = EstadoBase::Eliminado->value;
         $estadoAnuladoComprobante = EstadoComprobanteCompra::Anulado->value;
 
         $paramsLotesSinParticion = [
             'estado_activo_lote' => $estadoActivo,
-            'estado_activo_gpt' => $estadoActivo,
+            'estado_activo_g' => $estadoActivo,
             'estado_anulado' => $estadoAnulado,
+            'estado_eliminado' => $estadoEliminado,
             'estado_anulado_comprobante' => $estadoAnuladoComprobante,
             'estado_anulado_comprobante_subq' => $estadoAnuladoComprobante,
         ];
@@ -622,12 +651,13 @@ class ProgramacionDespachosData
         $paramsLotesConParticion = [
             'estado_activo_part_in' => $estadoActivo,
             'estado_activo_lote' => $estadoActivo,
-            'estado_activo_gpt' => $estadoActivo,
-            'estado_activo_gpt_subq' => $estadoActivo,
+            'estado_activo_g' => $estadoActivo,
+            'estado_activo_g_subq' => $estadoActivo,
             'estado_activo_part_count_subq1' => $estadoActivo,
-            'estado_activo_part_count_subq2' => $estadoActivo,
             'estado_anulado' => $estadoAnulado,
+            'estado_eliminado' => $estadoEliminado,
             'estado_anulado_subq' => $estadoAnulado,
+            'estado_eliminado_subq' => $estadoEliminado,
             'estado_anulado_comprobante' => $estadoAnuladoComprobante,
             'estado_anulado_comprobante_subq' => $estadoAnuladoComprobante,
         ];
@@ -641,7 +671,7 @@ class ProgramacionDespachosData
             $row->empresa_razon_social = $row->empresa_razon_social !== null ? (string) $row->empresa_razon_social : null;
             $row->numero_correlativo = (int) $row->numero_correlativo;
             $row->peso_neto = (float) $row->peso_neto;
-            $row->peso_actual = (float) $row->peso_actual;
+            $row->peso_actual = $row->peso_actual !== null ? (float) $row->peso_actual : $row->peso_neto;
             $row->id = (int) $row->id_lote_mineral;
 
             return (array) $row;
@@ -654,14 +684,13 @@ class ProgramacionDespachosData
             $row->empresa_razon_social = $row->empresa_razon_social !== null ? (string) $row->empresa_razon_social : null;
             $row->numero_correlativo = (int) $row->numero_correlativo;
             $row->peso_neto = (float) $row->peso_neto;
-            $row->peso_actual = (float) $row->peso_actual;
+            $row->peso_actual = $row->peso_actual !== null ? (float) $row->peso_actual : $row->peso_neto;
             $row->id = (int) $row->id_blending;
 
             return (array) $row;
         };
 
-        // Filtro por id_empresa, si llega.
-        $empFilterLote = static function (array $row) use ($idEmpresa): bool {
+        $empFilter = static function (array $row) use ($idEmpresa): bool {
             if ($idEmpresa === null) {
                 return true;
             }
@@ -671,21 +700,21 @@ class ProgramacionDespachosData
 
         foreach (DB::select($sqlLotesSinParticion, $paramsLotesSinParticion) as $row) {
             $arr = $normalizeLote($row);
-            if ($empFilterLote($arr)) {
+            if ($empFilter($arr)) {
                 $results[] = $arr;
             }
         }
 
         foreach (DB::select($sqlLotesConParticion, $paramsLotesConParticion) as $row) {
             $arr = $normalizeLote($row);
-            if ($empFilterLote($arr)) {
+            if ($empFilter($arr)) {
                 $results[] = $arr;
             }
         }
 
         foreach (DB::select($sqlBlendings) as $row) {
             $arr = $normalizeBlending($row);
-            if ($empFilterLote($arr)) {
+            if ($empFilter($arr)) {
                 $results[] = $arr;
             }
         }
@@ -696,22 +725,107 @@ class ProgramacionDespachosData
     }
 
     /**
+     * Obtener un lote o blending para validar reglas de negocio al crear un despacho.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function get_item_para_despacho(?int $idLote, ?int $idBlending, int $idEmpresa): ?array
+    {
+        if ($idLote !== null) {
+            $row = DB::selectOne(
+                'SELECT id, correlativo, id_empresa, peso_neto, peso_actual, esta_validado, esta_valorizado, estado
+                 FROM lote_mineral
+                 WHERE id = :id
+                   AND id_empresa = :id_empresa
+                 LIMIT 1',
+                ['id' => $idLote, 'id_empresa' => $idEmpresa]
+            );
+
+            if (! $row) {
+                return null;
+            }
+
+            return [
+                'tipo' => 'LOTE',
+                'id' => (int) $row->id,
+                'correlativo' => (string) $row->correlativo,
+                'peso_neto' => $row->peso_neto !== null ? (float) $row->peso_neto : 0.0,
+                'peso_actual' => $row->peso_actual !== null ? (float) $row->peso_actual : ($row->peso_neto !== null ? (float) $row->peso_neto : 0.0),
+                'esta_validado' => (int) ($row->esta_validado ?? 0) === 1,
+                'esta_valorizado' => (int) ($row->esta_valorizado ?? 0) === 1,
+                'estado' => (string) ($row->estado ?? ''),
+            ];
+        }
+
+        if ($idBlending !== null) {
+            $row = DB::selectOne(
+                'SELECT id, correlativo, id_empresa, peso_neto, peso_actual, esta_confirmado
+                 FROM blending
+                 WHERE id = :id
+                   AND id_empresa = :id_empresa
+                 LIMIT 1',
+                ['id' => $idBlending, 'id_empresa' => $idEmpresa]
+            );
+
+            if (! $row) {
+                return null;
+            }
+
+            return [
+                'tipo' => 'BLENDING',
+                'id' => (int) $row->id,
+                'correlativo' => (string) $row->correlativo,
+                'peso_neto' => $row->peso_neto !== null ? (float) $row->peso_neto : 0.0,
+                'peso_actual' => $row->peso_actual !== null ? (float) $row->peso_actual : ($row->peso_neto !== null ? (float) $row->peso_neto : 0.0),
+                'esta_confirmado' => (int) ($row->esta_confirmado ?? 0) === 1,
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Decrementar `peso_actual` de un lote_mineral al crear un despacho.
+     */
+    public static function decrementar_peso_actual_lote(int $idLote, float $peso): void
+    {
+        DB::update(
+            'UPDATE lote_mineral SET peso_actual = peso_actual - :peso WHERE id = :id',
+            ['peso' => $peso, 'id' => $idLote]
+        );
+    }
+
+    /**
+     * Decrementar `peso_actual` de un blending al crear un despacho.
+     */
+    public static function decrementar_peso_actual_blending(int $idBlending, float $peso): void
+    {
+        DB::update(
+            'UPDATE blending SET peso_actual = peso_actual - :peso WHERE id = :id',
+            ['peso' => $peso, 'id' => $idBlending]
+        );
+    }
+
+    /**
      * Crear cabecera de despacho. Retorna el ID.
      */
     public static function crear_despacho(
         int $idEmpleadoRegistro,
-        int $idPlantaDestino,
+        int $idCliente,
         int $idEmpresa,
         string $correlativo,
         int $numeroCorrelativo,
+        ?int $idPuntoDestino = null,
     ): int {
         return DB::table('despacho')->insertGetId([
-            'id_planta_destino' => $idPlantaDestino,
+            'id_cliente' => $idCliente,
+            'id_punto_destino' => $idPuntoDestino,
             'id_empresa' => $idEmpresa,
             'id_empleado_registro' => $idEmpleadoRegistro,
             'correlativo' => $correlativo,
             'numero_correlativo' => $numeroCorrelativo,
             'es_anulado' => 0,
+            'esta_finalizado' => 0,
             'created_at' => now()->toDateTimeString(),
         ]);
     }
@@ -737,7 +851,7 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Obtener la cantidad de distribuciones que consumen un despacho_detalle (para calcular numero_particion).
+     * Obtener la cantidad de unidades/detalles que consumen un despacho_detalle (para calcular numero_particion).
      */
     public static function count_distribuciones_por_despacho_detalle(int $idDespachoDetalle): int
     {
@@ -750,22 +864,17 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Contar distribuciones de un despacho con una fecha_estimada_llegada dada.
-     * Usado para validar unicidad de fecha por despacho antes de crear una distribucion.
+     * Verificar si un despacho_detalle ya está asignado a una recepcion_unidad.
      */
-    public static function count_distribuciones_by_despacho_and_fecha(int $idDespacho, string $fechaEstimada): int
+    public static function existe_detalle_en_recepcion_unidad(int $idRecepcionUnidad, int $idDespachoDetalle): bool
     {
         $row = DB::selectOne(
-            'SELECT COUNT(*) AS total FROM distribucion
-             WHERE id_despacho = :id_despacho
-               AND fecha_estimada_llegada = :fecha',
-            [
-                'id_despacho' => $idDespacho,
-                'fecha' => $fechaEstimada,
-            ]
+            'SELECT COUNT(*) AS total FROM distribucion_detalle
+             WHERE id_recepcion_unidad = :id_ru AND id_despacho_detalle = :id_dd',
+            ['id_ru' => $idRecepcionUnidad, 'id_dd' => $idDespachoDetalle]
         );
 
-        return (int) ($row->total ?? 0);
+        return (int) ($row->total ?? 0) > 0;
     }
 
     /**
@@ -798,39 +907,58 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Insertar cabecera de distribución. Devuelve el ID.
+     * Obtener los despacho_detalle de un despacho que aún no están asignados a la recepcion_unidad.
      *
-     * @param  array<string, mixed>  $payload  Campos a insertar (sin log_cambios).
-     * @param  array<int, array{campo_bd: string|null, campo: string|null, valor_anterior: mixed, valor_nuevo: mixed}>  $logCambiosInicial
+     * @return array<int, object>
      */
-    public static function crear_distribucion(array $payload, array $logCambiosInicial): int
+    public static function get_lotes_disponibles_para_distribucion(int $idDespacho, int $idRecepcionUnidad): array
     {
-        return DB::table('distribucion')->insertGetId([
-            'id_despacho' => $payload['id_despacho'],
-            'id_sucursal' => $payload['id_sucursal'],
-            'id_empresa_transporte' => $payload['id_empresa_transporte'],
-            'id_vehiculo' => $payload['id_vehiculo'],
-            'id_empresa_transporte_carreta' => $payload['id_empresa_transporte_carreta'] ?? null,
-            'id_vehiculo_carreta' => $payload['id_vehiculo_carreta'] ?? null,
-            'id_empleado_registro' => $payload['id_empleado_registro'],
-            'fecha_estimada_llegada' => $payload['fecha_estimada_llegada'] ?? null,
-            'log_cambios' => json_encode($logCambiosInicial),
-            'created_at' => now()->toDateTimeString(),
-            'estado' => $payload['estado'],
+        $sql = "
+            SELECT
+                dd.id,
+                dd.id_despacho,
+                dd.id_lote_mineral,
+                dd.id_blending,
+                dd.peso_tomado,
+                dd.peso_actual,
+                CASE
+                    WHEN dd.id_lote_mineral IS NOT NULL THEN 'LOTE'
+                    ELSE 'BLEND'
+                END AS tipo_item,
+                lm.correlativo AS lote_correlativo,
+                bl.correlativo AS blending_correlativo,
+                p.razon_social AS proveedor_razon_social
+            FROM despacho_detalle dd
+            LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
+            LEFT JOIN blending bl ON bl.id = dd.id_blending
+            LEFT JOIN proveedor p ON p.id = lm.id_proveedor_minero
+            WHERE dd.id_despacho = :id_despacho
+              AND dd.peso_actual > 0
+              AND dd.id NOT IN (
+                  SELECT ddid.id_despacho_detalle
+                  FROM distribucion_detalle ddid
+                  WHERE ddid.id_recepcion_unidad = :id_ru
+              )
+            ORDER BY dd.id ASC
+        ";
+
+        return DB::select($sql, [
+            'id_despacho' => $idDespacho,
+            'id_ru' => $idRecepcionUnidad,
         ]);
     }
 
     /**
-     * Insertar un detalle de distribución.
+     * Insertar un detalle en `distribucion_detalle` vinculado a `recepcion_unidad`.
      */
     public static function insertar_distribucion_detalle(
-        int $idDistribucion,
+        int $idRecepcionUnidad,
         int $idDespachoDetalle,
         ?int $numeroParticion,
         float $pesoTomado,
     ): int {
         return DB::table('distribucion_detalle')->insertGetId([
-            'id_distribucion' => $idDistribucion,
+            'id_recepcion_unidad' => $idRecepcionUnidad,
             'id_despacho_detalle' => $idDespachoDetalle,
             'numero_particion' => $numeroParticion,
             'peso_tomado' => $pesoTomado,
@@ -838,50 +966,29 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Actualizar la fecha de llegada del cliente a nivel distribución.
-     *
-     * @param  string  $fecha  Formato esperado: 'Y-m-d'. Se guarda como date (sin hora).
+     * Actualizar la fecha de llegada al cliente en `recepcion_unidad`.
      */
-    public static function update_distribucion_fecha_llegada(int $idDistribucion, string $fecha): bool
+    public static function update_distribucion_fecha_llegada(int $idRecepcionUnidad, string $fecha): bool
     {
-        return DB::table('distribucion')
-            ->where('id', $idDistribucion)
+        return DB::table('recepcion_unidad')
+            ->where('id', $idRecepcionUnidad)
             ->update(['fecha_llegada_cliente' => $fecha]) > 0;
     }
 
     /**
-     * Actualizar los datos reportados por el cliente para un detalle de distribución.
-     * Solo se persisten los campos presentes en $datos (UPDATE dinámico).
+     * Actualizar los datos reportados por el cliente para un detalle de `distribucion_detalle`.
      *
-     * @param  array{
-     *     peso_neto_cliente?: float|null,
-     *     codigo_cliente?: string|null,
-     *     ley_oro_cliente?: float|null,
-     *     ley_plata_cliente?: float|null,
-     *     ley_humedad_cliente?: float|null,
-     * }  $datos
+     * @param  array<string, mixed>  $datos
      */
     public static function update_detalle_datos_cliente(int $idDetalle, array $datos): bool
     {
-        $map = [
-            'peso_neto_cliente' => $datos['peso_neto_cliente'] ?? null,
-            'codigo_cliente' => $datos['codigo_cliente'] ?? null,
-            'ley_oro_cliente' => $datos['ley_oro_cliente'] ?? null,
-            'ley_plata_cliente' => $datos['ley_plata_cliente'] ?? null,
-            'ley_humedad_cliente' => $datos['ley_humedad_cliente'] ?? null,
-        ];
-
         return DB::table('distribucion_detalle')
             ->where('id', $idDetalle)
-            ->update($map) > 0;
+            ->update($datos) > 0;
     }
 
     /**
-     * Insertar recepcion_unidad automática para la distribución.
-     *
-     * Los campos que se registran en la programación de despacho quedan
-     * bloqueados para edición posterior (mismo criterio que la programación
-     * de recepción).
+     * Insertar `recepcion_unidad` automática para una programación de despacho.
      *
      * @param  array<string, mixed>  $data
      */
@@ -896,35 +1003,44 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Obtener el id_distribucion vinculado a una recepcion_unidad (nullable).
-     * Lookup directo por columna; sin heurística de JOINs.
+     * Compatibilidad con `RecepcionVisitasService`: si la `recepcion_unidad`
+     * pertenece a un despacho (`id_despacho IS NOT NULL`), devuelve su propio ID.
      */
     public static function get_distribucion_id_for_recepcion_unidad(int $idRecepcionUnidad): ?int
     {
         $row = DB::table('recepcion_unidad')
             ->where('id', $idRecepcionUnidad)
-            ->value('id_distribucion');
+            ->whereNotNull('id_despacho')
+            ->value('id');
 
         return $row !== null ? (int) $row : null;
     }
 
     /**
-     * Verificar si ya existe una distribución (en este mismo despacho) con la misma fecha_estimada_llegada (para warning no bloqueante).
+     * Obtener fila cruda de `recepcion_unidad`.
+     */
+    public static function get_recepcion_unidad_raw(int $idRecepcionUnidad): ?object
+    {
+        return DB::table('recepcion_unidad')->where('id', $idRecepcionUnidad)->first();
+    }
+
+    /**
+     * Verificar si ya existe otra unidad de despacho en este despacho con la misma fecha_estimada_llegada.
      *
      * @return array<int, object>
      */
-    public static function get_distribuciones_con_misma_fecha_estimada(int $idDespacho, string $fechaEstimada, ?int $idDistribucionExcluir = null): array
+    public static function get_distribuciones_con_misma_fecha_estimada(int $idDespacho, string $fechaEstimada, ?int $idExcluir = null): array
     {
         $sql = '
-        SELECT id, id_vehiculo, fecha_estimada_llegada, estado
-        FROM distribucion
+        SELECT id, id_vehiculo, fecha_estimada_llegada, estado_despacho AS estado
+        FROM recepcion_unidad
         WHERE id_despacho = :id_despacho
           AND fecha_estimada_llegada = :fecha
         ';
         $params = ['id_despacho' => $idDespacho, 'fecha' => $fechaEstimada];
-        if ($idDistribucionExcluir !== null) {
+        if ($idExcluir !== null) {
             $sql .= ' AND id <> :id_excluir';
-            $params['id_excluir'] = $idDistribucionExcluir;
+            $params['id_excluir'] = $idExcluir;
         }
         $sql .= ';';
 
@@ -932,7 +1048,7 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Obtener una distribución por su ID.
+     * Obtener una unidad de despacho (`recepcion_unidad` con `id_despacho IS NOT NULL`) por su ID.
      *
      * @return array<string, mixed>|null
      */
@@ -940,21 +1056,24 @@ class ProgramacionDespachosData
     {
         $sql = '
         SELECT
-            di.id,
-            di.id_despacho,
-            di.id_sucursal,
-            di.id_empresa_transporte,
-            di.id_vehiculo,
-            di.id_empresa_transporte_carreta,
-            di.id_vehiculo_carreta,
-            di.id_empleado_registro,
-            di.fecha_estimada_llegada,
-            di.fecha_llegada_cliente,
-            di.log_cambios,
-            di.created_at,
-            di.estado
-        FROM distribucion di
-        WHERE di.id = :id
+            ru.id,
+            ru.id AS id_recepcion_unidad,
+            ru.id_despacho,
+            ru.id_sucursal,
+            ru.id_empresa_transporte,
+            ru.id_vehiculo,
+            ru.id_vehiculo_carreta,
+            ru.id_empleado_autoriza AS id_empleado_registro,
+            ru.fecha_estimada_llegada,
+            ru.fecha_llegada_cliente,
+            ru.log_cambios,
+            ru.created_at,
+            ru.estado_despacho AS estado,
+            ru.estado_despacho,
+            ru.estado AS recepcion_estado
+        FROM recepcion_unidad ru
+        WHERE ru.id = :id
+          AND ru.id_despacho IS NOT NULL
         LIMIT 1
         ';
         $row = DB::selectOne($sql, ['id' => $id]);
@@ -962,26 +1081,28 @@ class ProgramacionDespachosData
             return null;
         }
         $row->id = (int) $row->id;
+        $row->id_recepcion_unidad = (int) $row->id_recepcion_unidad;
         $row->id_despacho = (int) $row->id_despacho;
         $row->id_sucursal = $row->id_sucursal !== null ? (int) $row->id_sucursal : null;
-        $row->id_empresa_transporte = (int) $row->id_empresa_transporte;
-        $row->id_vehiculo = (int) $row->id_vehiculo;
-        $row->id_empleado_anulacion = $row->id_empleado_anulacion ?? null;
+        $row->id_empresa_transporte = $row->id_empresa_transporte !== null ? (int) $row->id_empresa_transporte : null;
+        $row->id_vehiculo = $row->id_vehiculo !== null ? (int) $row->id_vehiculo : null;
+        $row->id_vehiculo_carreta = $row->id_vehiculo_carreta !== null ? (int) $row->id_vehiculo_carreta : null;
+        $row->id_empleado_registro = $row->id_empleado_registro !== null ? (int) $row->id_empleado_registro : null;
         $row->log_cambios = $row->log_cambios ? json_decode($row->log_cambios, true) : null;
 
         return (array) $row;
     }
 
     /**
-     * Verificar si todas las distribuciones del despacho están en En Espera (para Anular).
+     * Verificar si todas las unidades de despacho del despacho están en el estado esperado (para Anular).
      */
     public static function all_distribuciones_en_estado(int $idDespacho, string $estadoEsperado): bool
     {
         $row = DB::selectOne('
             SELECT
                 COUNT(*) AS total,
-                SUM(CASE WHEN estado = :estado THEN 1 ELSE 0 END) AS ok
-            FROM distribucion
+                SUM(CASE WHEN estado_despacho = :estado THEN 1 ELSE 0 END) AS ok
+            FROM recepcion_unidad
             WHERE id_despacho = :id_despacho
         ', ['id_despacho' => $idDespacho, 'estado' => $estadoEsperado]);
 
@@ -993,9 +1114,17 @@ class ProgramacionDespachosData
     }
 
     /**
+     * Obtener un despacho por ID (cabecera básica).
+     */
+    public static function get_despacho_basico(int $id): ?object
+    {
+        return DB::table('despacho')->where('id', $id)->first();
+    }
+
+    /**
      * Marcar despacho como anulado.
      */
-    public static function Anular_despacho(int $id, int $idEmpleadoAnulacion): bool
+    public static function anular_despacho(int $id, int $idEmpleadoAnulacion): bool
     {
         return DB::table('despacho')
             ->where('id', $id)
@@ -1008,33 +1137,42 @@ class ProgramacionDespachosData
     }
 
     /**
-     * Restaurar peso_actual de los despacho_detalle (al Anular).
+     * Marcar despacho como finalizado (`esta_finalizado = 1`, `id_empleado_fin`,
+     * y `fecha_hora_fin` protegido con `Schema::hasColumn`).
+     */
+    public static function finalizar_despacho(int $id, int $idEmpleadoFin): bool
+    {
+        $updates = [
+            'esta_finalizado' => 1,
+            'id_empleado_fin' => $idEmpleadoFin,
+        ];
+
+        if (self::has_fecha_hora_fin_column()) {
+            $updates['fecha_hora_fin'] = now()->toDateTimeString();
+        }
+
+        return DB::table('despacho')
+            ->where('id', $id)
+            ->where('es_anulado', 0)
+            ->update($updates) > 0;
+    }
+
+    /**
+     * Restaurar peso_actual de los despacho_detalle y de los lotes/blends (al Anular).
      */
     public static function restaurar_peso_actual_despacho_detalles(int $idDespacho): void
     {
         DB::statement('
             UPDATE despacho_detalle dd
             INNER JOIN distribucion_detalle ddt ON ddt.id_despacho_detalle = dd.id
-            INNER JOIN distribucion di ON di.id = ddt.id_distribucion
+            INNER JOIN recepcion_unidad ru ON ru.id = ddt.id_recepcion_unidad
             SET dd.peso_actual = dd.peso_actual + ddt.peso_tomado
-            WHERE di.id_despacho = :id
+            WHERE ru.id_despacho = :id
         ', ['id' => $idDespacho]);
     }
 
     /**
-     * Actualizar el estado + log_cambios de una distribución.
-     *
-     * @param  array<string, mixed>  $updates  Campos a actualizar (estado, log_cambios).
-     */
-    public static function update_distribucion(int $id, array $updates): bool
-    {
-        return DB::table('distribucion')
-            ->where('id', $id)
-            ->update($updates) > 0;
-    }
-
-    /**
-     * Actualizar una recepcion_unidad (estado, estado_pesaje, etc.).
+     * Actualizar una `recepcion_unidad` (estado, estado_despacho, log_cambios, etc.).
      *
      * @param  array<string, mixed>  $updates
      */
@@ -1042,20 +1180,39 @@ class ProgramacionDespachosData
     {
         return DB::table('recepcion_unidad')
             ->where('id', $id)
-            ->update($updates) > 0;
+            ->update($updates) >= 0;
     }
 
     /**
-     * Obtener un detalle de distribución con la info del lote (para merma y pesaje).
+     * Contar detalles de `distribucion_detalle` de un `despacho_detalle` que aún no
+     * tienen fecha de llegada o ley del cliente para el elemento indicado.
+     */
+    public static function count_distribuciones_incompletas_para_ley(int $idDespachoDetalle, bool $esOro): int
+    {
+        $columnaLey = $esOro ? 'ddt.ley_oro_cliente' : 'ddt.ley_plata_cliente';
+
+        return DB::table('distribucion_detalle as ddt')
+            ->join('recepcion_unidad as ru', 'ru.id', '=', 'ddt.id_recepcion_unidad')
+            ->where('ddt.id_despacho_detalle', $idDespachoDetalle)
+            ->where(function ($q) use ($columnaLey) {
+                $q->whereNull('ru.fecha_llegada_cliente')
+                    ->orWhereNull($columnaLey)
+                    ->orWhere($columnaLey, '<=', 0);
+            })
+            ->count();
+    }
+
+    /**
+     * Obtener un detalle de `distribucion_detalle` con la info del lote/blending.
      *
      * @return array<string, mixed>|null
      */
     public static function get_detalle_by_id_with_lote(int $idDetalle): ?array
     {
-        $sql = '
+        $sql = "
             SELECT
                 ddt.id,
-                ddt.id_distribucion,
+                ddt.id_recepcion_unidad,
                 ddt.id_despacho_detalle,
                 ddt.numero_particion,
                 ddt.peso_tomado,
@@ -1083,7 +1240,7 @@ class ProgramacionDespachosData
                 b.ley_humedad AS blending_ley_humedad,
                 b.ley_oro AS blending_ley_oro,
                 b.ley_plata AS blending_ley_plata,
-                COALESCE(p.razon_social, \'—\') AS proveedor_razon_social,
+                COALESCE(p.razon_social, '—') AS proveedor_razon_social,
                 d.correlativo AS despacho_correlativo
             FROM distribucion_detalle ddt
             INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
@@ -1093,29 +1250,23 @@ class ProgramacionDespachosData
             LEFT JOIN blending b ON b.id = dd.id_blending
             WHERE ddt.id = :id
             LIMIT 1
-        ';
+        ";
 
         $row = DB::selectOne($sql, ['id' => $idDetalle]);
+        if (! $row) {
+            return null;
+        }
+        $row->id = (int) $row->id;
+        $row->id_recepcion_unidad = (int) $row->id_recepcion_unidad;
+        $row->id_despacho_detalle = (int) $row->id_despacho_detalle;
+        $row->peso_tara_confirmado = (bool) ($row->peso_tara_confirmado ?? false);
+        $row->peso_bruto_confirmado = (bool) ($row->peso_bruto_confirmado ?? false);
 
-        return $row ? (array) $row : null;
+        return (array) $row;
     }
 
     /**
-     * Actualizar el pesaje (tara/bruto/neto) de un detalle de distribución.
-     * Acepta guardados parciales: cualquier parámetro nullable se conserva con su valor actual
-     * (mientras que los no-nullable se actualizan + actualizan su fecha correspondiente).
-     *
-     * Flags de confirmacion:
-     *   - $confirmarTara = true  -> marca tara confirmada (pisa).
-     *   - $confirmarTara = false -> desmarca tara + cascade reset del bruto.
-     *   - $confirmarBruto = true  -> marca bruto confirmado (pisa).
-     *   - $confirmarBruto = false -> desmarca bruto (sin cascade).
-     *
-     * Cascade (al cambiar o desconfirmar tara):
-     *   - Reset peso_bruto = NULL
-     *   - Reset fecha_hora_peso_bruto = NULL
-     *   - Reset peso_neto = NULL
-     *   - Reset peso_bruto_confirmado = false
+     * Actualizar el pesaje (tara/bruto/neto) de un detalle en `distribucion_detalle`.
      */
     public static function update_detalle_pesaje(
         int $idDetalle,
@@ -1126,7 +1277,6 @@ class ProgramacionDespachosData
         ?bool $confirmarTara = null,
         ?bool $confirmarBruto = null
     ): bool {
-        // Construir SET dinámico: cada campo no-nullable pisa valor + fecha.
         $sets = ['id_ticket_balanza = ?'];
         $params = [$idTicketBalanza];
 
@@ -1145,7 +1295,6 @@ class ProgramacionDespachosData
             $params[] = round($pesoNeto, 3);
         }
 
-        // Flags de confirmación (si vienen explícitos).
         if ($confirmarTara === true) {
             $sets[] = 'peso_tara_confirmado = 1';
         } elseif ($confirmarTara === false) {
@@ -1157,8 +1306,6 @@ class ProgramacionDespachosData
             $sets[] = 'peso_bruto_confirmado = 0';
         }
 
-        // Cascade: si tara cambia de valor o se desconfirma, el bruto y neto
-        // quedan stale -> reset.
         $taraChanged = $pesoTara !== null;
         $taraUnconfirmed = $confirmarTara === false;
         if ($taraChanged || $taraUnconfirmed) {
@@ -1171,9 +1318,7 @@ class ProgramacionDespachosData
         $params[] = $idDetalle;
         $sql = 'UPDATE distribucion_detalle SET '.implode(', ', $sets).' WHERE id = ?';
 
-        $affected = DB::update($sql, $params);
-
-        return $affected > 0;
+        return DB::update($sql, $params) > 0;
     }
 
     /**

@@ -56,7 +56,7 @@ class ValorizacionVenta extends Model
 
     public function planta(): BelongsTo
     {
-        return $this->belongsTo(PlantaDestino::class, 'id_planta');
+        return $this->belongsTo(Cliente::class, 'id_planta');
     }
 
     public function empresa(): BelongsTo

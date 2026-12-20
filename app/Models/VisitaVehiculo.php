@@ -19,5 +19,6 @@ class VisitaVehiculo extends Model
         'placa',
         'cantidad_personas',
         'url_foto',
+        'created_at',
     ];
 }

@@ -2,11 +2,9 @@
 
 namespace App\Modules\ProgramarRecepcion\Services;
 
-use App\Modules\ProgramacionDespachos\Data\ProgramacionDespachosData;
-use App\Modules\ProgramacionDespachos\Services\ProgramacionDespachosService;
 use App\Modules\ProgramarRecepcion\Data\ProgramarRecepcionData;
-use App\Modules\RecepcionUnidades\Data\RecepcionUnidadesData;
 use App\Modules\RecepcionUnidades\Services\UnidadesParaPesarNotifier;
+use App\Shared\Enums\_Generic\MotivoTraslado;
 use App\Shared\Helpers\ArchivoHelper;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\UploadedFile;
@@ -14,9 +12,6 @@ use Illuminate\Support\Facades\Log;
 
 class ProgramarRecepcionService
 {
-    /**
-     * Listar programaciones.
-     */
     public static function get_programaciones(array $filtros): array
     {
         $data = ProgramarRecepcionData::get_programaciones($filtros);
@@ -24,219 +19,103 @@ class ProgramarRecepcionService
         return ApiResponse::success($data, 'Programaciones obtenidas correctamente');
     }
 
-    /**
-     * Detalle completo de una programación (cabecera + visita + vehículos + visitantes).
-     */
     public static function get_programacion(int $id): array
     {
         $data = ProgramarRecepcionData::get_programacion_full($id);
         if ($data === null) {
-            return ApiResponse::error('No se encontró la programación.', 404);
+            return ApiResponse::error('No se encontró la programación.');
         }
 
         return ApiResponse::success($data, 'Programación obtenida correctamente');
     }
 
-    /**
-     * Crear una programación de recepción de unidad.
-     *
-     * La programación es una fila de `recepcion_unidad` con `es_programacion = 1`:
-     * sus proveedores quedan en `proveedor_recepcion` y sus guías (con los
-     * archivos adjuntos) en la columna JSON `guias`.
-     *
-     * @param  array  $data  Datos básicos de la programación. Claves del contrato
-     *                       de carga:
-     *                       - proveedores: int[] (ids de proveedor de la carga)
-     *                       - guias: array (una entrada por proveedor)
-     *                       - guias_archivos: array indexado por posición de la
-     *                       guía, con los archivos nuevos subidos
-     *                       (`guia_remitente` / `guia_transportista`).
-     */
+    public static function get_despachos_activos(): array
+    {
+        $data = ProgramarRecepcionData::get_despachos_activos();
+
+        return ApiResponse::success($data, 'Despachos activos obtenidos correctamente');
+    }
+
+    public static function get_clientes(): array
+    {
+        $data = ProgramarRecepcionData::get_clientes();
+
+        return ApiResponse::success($data, 'Clientes obtenidos correctamente');
+    }
+
+    public static function get_puntos_origen_proveedor(int $idProveedor): array
+    {
+        $data = ProgramarRecepcionData::get_puntos_origen_proveedor($idProveedor);
+
+        return ApiResponse::success($data, 'Puntos de origen obtenidos correctamente');
+    }
+
+    public static function get_puntos_destino_cliente(int $idCliente): array
+    {
+        $data = ProgramarRecepcionData::get_puntos_destino_cliente($idCliente);
+
+        return ApiResponse::success($data, 'Puntos de destino obtenidos correctamente');
+    }
+
+    public static function get_concesiones_proveedor(int $idProveedor): array
+    {
+        $data = ProgramarRecepcionData::get_concesiones_proveedor($idProveedor);
+
+        return ApiResponse::success($data, 'Concesiones obtenidas correctamente');
+    }
+
     public static function crear_programacion(array $data): array
     {
-        $data = self::resolver_contrato_programacion($data);
-
-        try {
-            $data['guias'] = RecepcionUnidadesData::preparar_guias($data['guias']);
-        } catch (\InvalidArgumentException $e) {
-            return ApiResponse::error($e->getMessage(), 422);
+        $preparado = self::preparar_contrato($data, null);
+        if (! $preparado['ok']) {
+            return ApiResponse::error($preparado['message']);
         }
 
-        $erroresUnicidad = self::validar_unicidad_guias($data['guias'], null);
-        if ($erroresUnicidad !== null) {
-            return ApiResponse::error($erroresUnicidad, 409);
+        $payload = $preparado['data'];
+
+        $errorUnicidad = self::validar_unicidad_guias($payload['guias'], null);
+        if ($errorUnicidad !== null) {
+            return ApiResponse::error($errorUnicidad);
         }
 
-        $id = ProgramarRecepcionData::crear_programacion($data);
-        $nueva = RecepcionUnidadesData::get_recepcion_by_id($id);
+        $id = ProgramarRecepcionData::crear_programacion($payload);
+        $nueva = ProgramarRecepcionData::get_programacion_by_id($id);
 
         return ApiResponse::success($nueva, 'Programación registrada correctamente');
     }
 
-    /**
-     * Actualizar una programación (solo si NO está confirmada).
-     *
-     * `tipo_ingreso` no se envía: lo fija el proceso de la unidad y no es
-     * editable. Los cambios quedan registrados en `log_cambios`.
-     */
     public static function actualizar_programacion(int $id, array $data, int $idEmpleado): array
     {
-        $data = self::resolver_contrato_programacion($data);
-
-        try {
-            $data['guias'] = RecepcionUnidadesData::preparar_guias($data['guias']);
-        } catch (\InvalidArgumentException $e) {
-            return ApiResponse::error($e->getMessage(), 422);
+        $existente = ProgramarRecepcionData::get_programacion_by_id($id);
+        if ($existente === null) {
+            return ApiResponse::error('No se encontró la programación indicada.');
+        }
+        if (! empty($existente['id_empleado_recepcion'])) {
+            return ApiResponse::error('Esta programación ya fue confirmada y no admite cambios.');
         }
 
-        $erroresUnicidad = self::validar_unicidad_guias($data['guias'], $id);
-        if ($erroresUnicidad !== null) {
-            return ApiResponse::error($erroresUnicidad, 409);
+        $preparado = self::preparar_contrato($data, $id, $existente);
+        if (! $preparado['ok']) {
+            return ApiResponse::error($preparado['message']);
         }
 
-        $ok = ProgramarRecepcionData::actualizar_programacion($id, $data, $idEmpleado);
+        $payload = $preparado['data'];
+
+        $errorUnicidad = self::validar_unicidad_guias($payload['guias'], $id);
+        if ($errorUnicidad !== null) {
+            return ApiResponse::error($errorUnicidad);
+        }
+
+        $ok = ProgramarRecepcionData::actualizar_programacion($id, $payload, $idEmpleado);
         if (! $ok) {
-            $recepcion = RecepcionUnidadesData::get_recepcion_by_id($id);
-            if (! $recepcion) {
-                return ApiResponse::error('No se encontró la programación indicada.', 404);
-            }
-            if (! empty($recepcion['id_empleado_recepcion'])) {
-                return ApiResponse::error('Esta programación ya fue confirmada y no admite cambios.', 409);
-            }
-
-            return ApiResponse::error('No se pudo actualizar la programación.', 400);
+            return ApiResponse::error('No se pudo actualizar la programación.');
         }
 
-        $actualizada = ProgramarRecepcionData::get_programacion_full($id);
+        $actualizada = ProgramarRecepcionData::get_programacion_by_id($id);
 
         return ApiResponse::success($actualizada, 'Programación actualizada correctamente');
     }
 
-    /**
-     * Resolver el contrato de proveedores y guías de la programación.
-     *
-     * - `proveedores`: ids de proveedor de la carga (sin repetidos).
-     * - `guias`: una entrada por proveedor seleccionado, en el mismo orden.
-     *   Cada entrada mezcla el archivo ya guardado (si lo había) con el
-     *   archivo nuevo recién subido.
-     *
-     * Devuelve `$data` con `guias` y `proveedores` listos para persistir y
-     * quita `guias_archivos` para no contaminar la fila.
-     */
-    private static function resolver_contrato_programacion(array $data): array
-    {
-        $guiasCrudas = is_array($data['guias'] ?? null) ? array_values($data['guias']) : [];
-        $archivosPorIndice = is_array($data['guias_archivos'] ?? null) ? $data['guias_archivos'] : [];
-
-        $guiasPorProveedor = [];
-        foreach ($guiasCrudas as $indice => $entrada) {
-            if (! is_array($entrada)) {
-                continue;
-            }
-
-            $idProveedor = (int) ($entrada['id_proveedor'] ?? 0);
-            if ($idProveedor <= 0) {
-                continue;
-            }
-
-            $guia = [
-                'id_proveedor' => $idProveedor,
-                'guia_remitente' => (string) ($entrada['guia_remitente'] ?? ''),
-                'guia_transportista' => (string) ($entrada['guia_transportista'] ?? ''),
-                'guia_remitente_archivo' => $entrada['guia_remitente_archivo'] ?? null,
-                'guia_transportista_archivo' => $entrada['guia_transportista_archivo'] ?? null,
-            ];
-
-            $archivos = $archivosPorIndice[$indice] ?? null;
-            if (is_array($archivos)) {
-                $guia['guia_remitente_archivo'] = self::resolver_archivo(
-                    $guia['guia_remitente_archivo'],
-                    $archivos['guia_remitente'] ?? null,
-                );
-                $guia['guia_transportista_archivo'] = self::resolver_archivo(
-                    $guia['guia_transportista_archivo'],
-                    $archivos['guia_transportista'] ?? null,
-                );
-            }
-
-            $guiasPorProveedor[$idProveedor] = $guia;
-        }
-
-        $proveedores = [];
-        foreach ((array) ($data['proveedores'] ?? []) as $id) {
-            $id = (int) $id;
-            if ($id > 0 && ! in_array($id, $proveedores, true)) {
-                $proveedores[] = $id;
-            }
-        }
-
-        // Una entrada de guía por proveedor, en el orden de los proveedores.
-        $guias = [];
-        foreach ($proveedores as $idProveedor) {
-            $guias[] = $guiasPorProveedor[$idProveedor] ?? [
-                'id_proveedor' => $idProveedor,
-                'guia_remitente' => '',
-                'guia_transportista' => '',
-                'guia_remitente_archivo' => null,
-                'guia_transportista_archivo' => null,
-            ];
-        }
-
-        $data['proveedores'] = $proveedores;
-        $data['guias'] = $guias;
-
-        unset($data['guias_archivos']);
-
-        return $data;
-    }
-
-    /**
-     * Resolver el archivo final de una guía: el ya guardado o el recién
-     * subido (que se persiste en el disco público).
-     */
-    private static function resolver_archivo(mixed $existente, mixed $nuevo): mixed
-    {
-        if ($nuevo instanceof UploadedFile && $nuevo->isValid()) {
-            $subidos = ArchivoHelper::guardarArchivos('documentos-programacion', [$nuevo]);
-
-            return $subidos[0] ?? null;
-        }
-
-        return $existente;
-    }
-
-    /**
-     * Validar que no exista otra recepción con la misma guía para un
-     * proveedor. Devuelve el primer mensaje de error, null si todo OK.
-     *
-     * @param  array<int, array<string, mixed>>  $guias
-     */
-    private static function validar_unicidad_guias(array $guias, ?int $excluirId): ?string
-    {
-        foreach ($guias as $guia) {
-            $errorGuia = RecepcionUnidadesData::validar_unicidad_guia_proveedor(
-                (int) $guia['id_proveedor'],
-                $guia['guia_remitente'] ?? null,
-                $guia['guia_transportista'] ?? null,
-                $excluirId,
-            );
-
-            if ($errorGuia !== null) {
-                return $errorGuia;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Confirmar una programación. Marca la fila como 'En Planta' y registra id_empleado_recepcion.
-     * Si la recepción_unidad está vinculada a una distribución, dispara automáticamente la
-     * transición En Espera → En Planta en la distribución (con su log_cambios).
-     *
-     * Acepta opcionalmente `observacion` y `archivosEvidencias` que se persisten en
-     * `recepcion_unidad` con su entrada en `log_cambios`.
-     */
     public static function confirmar_programacion(
         int $id,
         int $idEmpleadoRecepcion,
@@ -251,24 +130,21 @@ class ProgramarRecepcionService
             $observacion,
             $archivosEvidencias,
         );
+
         if (! $ok) {
-            // Diagnóstico del motivo real: el mensaje genérico confundía
-            // (p.ej. una programación ya confirmada se reportaba como
-            // "no existe"). Si el diagnóstico falla, se devuelve el error
-            // genérico en vez de reventar la petición.
             try {
-                $recepcion = RecepcionUnidadesData::get_recepcion_by_id($id);
+                $recepcion = ProgramarRecepcionData::get_programacion_by_id($id);
 
                 if (! $recepcion) {
-                    return ApiResponse::error('No se encontró la programación indicada.', 404);
+                    return ApiResponse::error('No se encontró la programación indicada.');
                 }
 
-                if (! (int) ($recepcion['es_programacion'] ?? 0)) {
-                    return ApiResponse::error('El registro indicado no es una programación de unidad.', 422);
+                if (! ($recepcion['es_programacion'] ?? false)) {
+                    return ApiResponse::error('El registro indicado no es una programación de unidad.');
                 }
 
                 if (! empty($recepcion['id_empleado_recepcion'])) {
-                    return ApiResponse::error('Esta programación ya fue confirmada.', 409);
+                    return ApiResponse::error('Esta programación ya fue confirmada.');
                 }
             } catch (\Throwable $e) {
                 Log::warning('No se pudo diagnosticar el error de confirmación de la programación {id}: {msg}', [
@@ -277,36 +153,15 @@ class ProgramarRecepcionService
                 ]);
             }
 
-            return ApiResponse::error('No se pudo confirmar la programación.', 400);
+            return ApiResponse::error('No se pudo confirmar la programación.');
         }
 
-        $distribucionId = ProgramacionDespachosData::get_distribucion_id_for_recepcion_unidad($id);
-        if ($distribucionId !== null) {
-            // `notificar: false`: el aviso a la balanza se emite una sola vez,
-            // al final de este método (la unidad es la misma).
-            $result = ProgramacionDespachosService::confirmar_distribucion($distribucionId, $idEmpleadoRecepcion, notificar: false);
-            if (! ($result['success'] ?? false)) {
-                Log::warning('Auto-confirmar distribución {id} desde ProgramarRecepcion {ru} falló: {msg}', [
-                    'id' => $distribucionId,
-                    'ru' => $id,
-                    'msg' => $result['message'] ?? 'unknown',
-                ]);
-            }
-        }
-
-        $actualizada = RecepcionUnidadesData::get_recepcion_by_id($id);
-
-        // La programación pasa a "En Planta" y "Sin Pesar": la unidad entra a la
-        // lista de la balanza, así que se le avisa por WebSocket.
+        $actualizada = ProgramarRecepcionData::get_programacion_full($id);
         UnidadesParaPesarNotifier::notificar($id);
 
         return ApiResponse::success($actualizada, 'Programación confirmada correctamente');
     }
 
-    /**
-     * Editar la observación y/o evidencias de una recepción ya confirmada.
-     * Devuelve la recepción actualizada o un error si no existe.
-     */
     public static function actualizar_observacion_evidencias(
         int $id,
         ?string $observacion,
@@ -316,9 +171,9 @@ class ProgramarRecepcionService
         int $idEmpleado,
         ?string $motivo = null,
     ): array {
-        $existe = RecepcionUnidadesData::get_recepcion_by_id($id);
+        $existe = ProgramarRecepcionData::get_programacion_by_id($id);
         if (! $existe) {
-            return ApiResponse::error('No se encontró la recepción a editar.', 404);
+            return ApiResponse::error('No se encontró la recepción a editar.');
         }
 
         $cambios = ProgramarRecepcionData::actualizar_observacion_evidencias(
@@ -328,17 +183,272 @@ class ProgramarRecepcionService
             $evidenciasExistentes,
             $archivosNuevos,
             $idEmpleado,
-            // El motivo es opcional: si no lo manda el operador, el historial
-            // registra la edición de la observación de la recepción.
             $motivo ?: 'Edición de observación de la recepción de unidad',
         );
 
-        $actualizada = RecepcionUnidadesData::get_recepcion_by_id($id);
+        $actualizada = ProgramarRecepcionData::get_programacion_full($id);
 
         $msg = $cambios > 0
             ? "Recepción actualizada ({$cambios} cambio(s) registrado(s))."
             : 'Sin cambios para guardar.';
 
         return ApiResponse::success($actualizada, $msg);
+    }
+
+    /**
+     * Construir el contrato normalizado de proveedores, clientes, despacho y guías.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>|null  $existente
+     * @return array{ok: bool, data?: array<string, mixed>, message?: string, code?: int}
+     */
+    private static function preparar_contrato(array $data, ?int $excluirId, ?array $existente = null): array
+    {
+        $tipoIngreso = isset($data['tipo_ingreso']) && $data['tipo_ingreso'] !== ''
+            ? (string) $data['tipo_ingreso']
+            : null;
+
+        $proveedoresCrudos = $data['proveedores'] ?? [];
+        $clientesCrudos = $data['clientes'] ?? [];
+        $guiasCrudas = is_array($data['guias'] ?? null) ? array_values($data['guias']) : [];
+        $archivosPorIndice = is_array($data['guias_archivos'] ?? null) ? $data['guias_archivos'] : [];
+
+        $data['tipo_ingreso'] = $tipoIngreso;
+        $data['proveedores'] = [];
+        $data['clientes'] = [];
+        $data['guias'] = [];
+        $data['id_despacho'] = $tipoIngreso === ProgramarRecepcionData::TIPO_DESPACHO_MINERAL
+            ? (! empty($data['id_despacho']) ? (int) $data['id_despacho'] : null)
+            : null;
+
+        if ($tipoIngreso === ProgramarRecepcionData::TIPO_RECEPCION_MINERAL) {
+            $proveedores = self::normalizar_ids($proveedoresCrudos);
+            $data['proveedores'] = $proveedores;
+
+            foreach ($guiasCrudas as $indice => $entrada) {
+                if (! is_array($entrada)) {
+                    continue;
+                }
+
+                $idProveedor = (int) ($entrada['id_proveedor_emisor'] ?? $entrada['id_proveedor'] ?? 0);
+                if ($idProveedor <= 0) {
+                    continue;
+                }
+                if (! empty($proveedores) && ! in_array($idProveedor, $proveedores, true)) {
+                    continue;
+                }
+
+                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
+                $documentos = self::resolver_documentos_guia($entrada, $archivos);
+                $guiaRow = self::armar_guia_entrada($entrada, $idProveedor, $documentos);
+
+                if (self::guia_tiene_datos($guiaRow)) {
+                    $data['guias'][] = $guiaRow;
+                }
+            }
+        } elseif ($tipoIngreso === ProgramarRecepcionData::TIPO_OTROS_SERVICIOS) {
+            $data['clientes'] = self::normalizar_ids($clientesCrudos);
+        } elseif ($tipoIngreso === ProgramarRecepcionData::TIPO_DESPACHO_MINERAL) {
+            $idDespacho = $data['id_despacho'];
+            if (! $idDespacho) {
+                return [
+                    'ok' => false,
+                    'message' => 'Debe seleccionar el despacho asociado.',
+                    'code' => 422,
+                ];
+            }
+
+            $despacho = ProgramarRecepcionData::get_despacho_by_id($idDespacho);
+            if (! $despacho) {
+                return [
+                    'ok' => false,
+                    'message' => 'El despacho seleccionado no existe.',
+                    'code' => 404,
+                ];
+            }
+
+            $cambioDespacho = $excluirId === null || (int) ($existente['id_despacho'] ?? 0) !== $idDespacho;
+            if ($cambioDespacho && ((int) ($despacho->es_anulado ?? 0) === 1 || (int) ($despacho->esta_finalizado ?? 0) === 1)) {
+                return [
+                    'ok' => false,
+                    'message' => 'El despacho seleccionado ya está anulado o finalizado.',
+                    'code' => 409,
+                ];
+            }
+
+            if (! empty($despacho->id_cliente)) {
+                $data['clientes'] = [(int) $despacho->id_cliente];
+            }
+
+            $idEmpresaEmisora = ! empty($despacho->id_empresa) ? (int) $despacho->id_empresa : 1;
+
+            foreach ($guiasCrudas as $indice => $entrada) {
+                if (! is_array($entrada)) {
+                    continue;
+                }
+
+                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
+                $documentos = self::resolver_documentos_guia($entrada, $archivos);
+                $guiaRow = self::armar_guia_despacho($entrada, $idEmpresaEmisora, $documentos);
+
+                if (self::guia_tiene_datos($guiaRow)) {
+                    $data['guias'][] = $guiaRow;
+                }
+            }
+        }
+
+        unset($data['guias_archivos']);
+
+        return ['ok' => true, 'data' => $data];
+    }
+
+    /**
+     * @param  array<string, mixed>  $entrada
+     * @param  array<string, mixed>  $documentos
+     * @return array<string, mixed>
+     */
+    private static function armar_guia_entrada(array $entrada, int $idProveedor, array $documentos): array
+    {
+        $guiaRemitente = strtoupper(trim((string) ($entrada['guia_remitente'] ?? '')));
+        $guiaTransportista = strtoupper(trim((string) ($entrada['guia_transportista'] ?? '')));
+
+        return [
+            'id' => ! empty($entrada['id']) ? (int) $entrada['id'] : null,
+            'momento' => 'Entrada',
+            'emisor' => 'Proveedor',
+            'id_empresa_emisora' => null,
+            'id_cliente_emisor' => null,
+            'id_proveedor_emisor' => $idProveedor,
+            'id_punto_origen' => ! empty($entrada['id_punto_origen']) ? (int) $entrada['id_punto_origen'] : null,
+            'id_punto_destino' => null,
+            'id_concesion' => ! empty($entrada['id_concesion']) ? (int) $entrada['id_concesion'] : null,
+            'peso_guia_remision' => isset($entrada['peso_guia_remision']) && $entrada['peso_guia_remision'] !== '' ? (float) $entrada['peso_guia_remision'] : 0,
+            'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+            'fecha_emision' => ! empty($entrada['fecha_emision']) ? substr((string) $entrada['fecha_emision'], 0, 10) : null,
+            'fecha_inicio_traslado' => ! empty($entrada['fecha_inicio_traslado']) ? substr((string) $entrada['fecha_inicio_traslado'], 0, 10) : null,
+            'guia_remitente' => $guiaRemitente,
+            'guia_transportista' => $guiaTransportista,
+            'documentos' => $documentos,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $entrada
+     * @param  array<string, mixed>  $documentos
+     * @return array<string, mixed>
+     */
+    private static function armar_guia_despacho(array $entrada, int $idEmpresaEmisora, array $documentos): array
+    {
+        $guiaRemitente = strtoupper(trim((string) ($entrada['guia_remitente'] ?? '')));
+        $guiaTransportista = strtoupper(trim((string) ($entrada['guia_transportista'] ?? '')));
+
+        return [
+            'id' => ! empty($entrada['id']) ? (int) $entrada['id'] : null,
+            'momento' => 'Salida',
+            'emisor' => 'Empresa',
+            'id_empresa_emisora' => $idEmpresaEmisora,
+            'id_cliente_emisor' => null,
+            'id_proveedor_emisor' => null,
+            'id_punto_origen' => null,
+            'id_punto_destino' => ! empty($entrada['id_punto_destino']) ? (int) $entrada['id_punto_destino'] : null,
+            'id_concesion' => null,
+            'peso_guia_remision' => isset($entrada['peso_guia_remision']) && $entrada['peso_guia_remision'] !== '' ? (float) $entrada['peso_guia_remision'] : 0,
+            'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+            'fecha_emision' => ! empty($entrada['fecha_emision']) ? substr((string) $entrada['fecha_emision'], 0, 10) : null,
+            'fecha_inicio_traslado' => ! empty($entrada['fecha_inicio_traslado']) ? substr((string) $entrada['fecha_inicio_traslado'], 0, 10) : null,
+            'guia_remitente' => $guiaRemitente,
+            'guia_transportista' => $guiaTransportista,
+            'documentos' => $documentos,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $entrada
+     * @param  array<string, mixed>  $archivos
+     * @return array<string, mixed>
+     */
+    private static function resolver_documentos_guia(array $entrada, array $archivos): array
+    {
+        $docsEntrada = is_array($entrada['documentos'] ?? null) ? $entrada['documentos'] : [];
+
+        $remitenteExistente = $entrada['guia_remitente_archivo'] ?? ($docsEntrada['guia_remitente'] ?? null);
+        $transportistaExistente = $entrada['guia_transportista_archivo'] ?? ($docsEntrada['guia_transportista'] ?? null);
+
+        $remitente = self::resolver_archivo($remitenteExistente, $archivos['guia_remitente'] ?? null);
+        $transportista = self::resolver_archivo($transportistaExistente, $archivos['guia_transportista'] ?? null);
+
+        return array_filter([
+            'guia_remitente' => is_array($remitente) ? $remitente : null,
+            'guia_transportista' => is_array($transportista) ? $transportista : null,
+        ], static fn ($v) => $v !== null);
+    }
+
+    private static function resolver_archivo(mixed $existente, mixed $nuevo): mixed
+    {
+        if ($nuevo instanceof UploadedFile && $nuevo->isValid()) {
+            $subidos = ArchivoHelper::guardarArchivos('guias', [$nuevo]);
+
+            return $subidos[0] ?? null;
+        }
+
+        return is_array($existente) ? $existente : null;
+    }
+
+    /**
+     * Verificar si una fila de guía contiene al menos un dato real antes de persistirla.
+     *
+     * @param  array<string, mixed>  $guia
+     */
+    private static function guia_tiene_datos(array $guia): bool
+    {
+        return ($guia['guia_remitente'] ?? '') !== ''
+            || ($guia['guia_transportista'] ?? '') !== ''
+            || ! empty($guia['id_punto_origen'])
+            || ! empty($guia['id_punto_destino'])
+            || ! empty($guia['id_concesion'])
+            || (float) ($guia['peso_guia_remision'] ?? 0) > 0
+            || ! empty($guia['fecha_emision'])
+            || ! empty($guia['fecha_inicio_traslado'])
+            || ! empty($guia['documentos']);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $guias
+     */
+    private static function validar_unicidad_guias(array $guias, ?int $excluirId): ?string
+    {
+        foreach ($guias as $guia) {
+            $err = ProgramarRecepcionData::validar_unicidad_guia(
+                (string) ($guia['emisor'] ?? 'Proveedor'),
+                ! empty($guia['id_proveedor_emisor']) ? (int) $guia['id_proveedor_emisor'] : null,
+                ! empty($guia['id_empresa_emisora']) ? (int) $guia['id_empresa_emisora'] : null,
+                $guia['guia_remitente'] ?? null,
+                $guia['guia_transportista'] ?? null,
+                $excluirId,
+            );
+
+            if ($err !== null) {
+                return $err;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<int, mixed>  $ids
+     * @return array<int, int>
+     */
+    private static function normalizar_ids(array $ids): array
+    {
+        $out = [];
+        foreach ($ids as $id) {
+            $id = (int) $id;
+            if ($id > 0 && ! in_array($id, $out, true)) {
+                $out[] = $id;
+            }
+        }
+
+        return $out;
     }
 }

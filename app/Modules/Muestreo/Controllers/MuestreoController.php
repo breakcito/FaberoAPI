@@ -49,6 +49,7 @@ class MuestreoController
             'tipo_mineral' => ['required', 'string', Rule::enum(TipoMineral::class)],
             'correlativo' => ['required', 'string', 'max:50'],
             'numero_correlativo' => ['nullable', 'integer', 'min:1'],
+            'fecha_muestreo' => ['nullable', 'date'],
             'id_particion' => ['nullable', 'integer'],
         ]);
 
@@ -57,6 +58,7 @@ class MuestreoController
             'tipo_mineral',
             'correlativo',
             'numero_correlativo',
+            'fecha_muestreo',
         ]);
 
         $idParticion = $request->input('id_particion');

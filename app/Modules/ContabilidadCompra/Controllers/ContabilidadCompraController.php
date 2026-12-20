@@ -164,12 +164,56 @@ class ContabilidadCompraController extends Controller
     }
 
     /**
+     * Editar un comprobante de compra (serie, número, fecha de emisión, TC venta).
+     */
+    public function editar_comprobante(Request $request, int $id): JsonResponse
+    {
+        $request->validate([
+            'serie' => 'nullable|string|max:10',
+            'numero' => 'nullable|string|max:20',
+            'fecha_emision' => 'nullable|date_format:Y-m-d',
+            'tipo_cambio_venta' => 'nullable|numeric|gt:0',
+            'motivo' => 'nullable|string|max:500',
+        ]);
+
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser ? ($authUser->id_empleado ?? $authUser->id_usuario) : 1;
+
+        $payload = [
+            'id_empleado' => (int) $idEmpleado,
+            'motivo' => $request->input('motivo'),
+        ];
+        if ($request->has('serie')) {
+            $payload['serie'] = $request->input('serie');
+        }
+        if ($request->has('numero')) {
+            $payload['numero'] = $request->input('numero');
+        }
+        if ($request->has('fecha_emision')) {
+            $payload['fecha_emision'] = $request->input('fecha_emision');
+        }
+        if ($request->has('tipo_cambio_venta')) {
+            $payload['tipo_cambio_venta'] = $request->input('tipo_cambio_venta');
+        }
+
+        $res = ContabilidadCompraService::editar_comprobante($id, $payload);
+        $status = ($res['success'] ?? false) ? 200 : 400;
+
+        return response()->json($res, $status);
+    }
+
+    /**
      * Anular un comprobante (en cascada, también anula sus pagos vigentes).
+     * Acepta opcionalmente datos de la nota de crédito de anulación.
      */
     public function anular_comprobante(Request $request, int $id): JsonResponse
     {
         $request->validate([
             'motivo' => 'required|string|min:3|max:500',
+            'codigo_nota' => 'nullable|string|max:50',
+            'fecha_emision_nota' => 'nullable|date_format:Y-m-d',
+            'documentos_nota' => 'nullable|array',
+            'documentos_nota.*' => 'file',
         ]);
 
         $authUser = $request->attributes->get('auth_user');
@@ -178,9 +222,19 @@ class ContabilidadCompraController extends Controller
         $payload = [
             'motivo' => (string) $request->input('motivo'),
             'id_empleado_anulacion' => (int) $idEmpleado,
+            'codigo_nota' => $request->input('codigo_nota'),
+            'fecha_emision_nota' => $request->input('fecha_emision_nota'),
         ];
 
-        $res = ContabilidadCompraService::anular_comprobante($id, $payload);
+        $archivosNota = [];
+        if ($request->hasFile('documentos_nota')) {
+            $archivosNota = $request->file('documentos_nota');
+            if (! is_array($archivosNota)) {
+                $archivosNota = [$archivosNota];
+            }
+        }
+
+        $res = ContabilidadCompraService::anular_comprobante($id, $payload, $archivosNota);
         $status = ($res['success'] ?? false) ? 200 : 400;
 
         return response()->json($res, $status);

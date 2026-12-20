@@ -57,6 +57,7 @@ class ComprobanteCompra extends Model
         },
          */
         //
+        'cambios_log',
         'created_at',
         'estado', // En Espera / En Proceso / Pagado / Anulado
     ];
