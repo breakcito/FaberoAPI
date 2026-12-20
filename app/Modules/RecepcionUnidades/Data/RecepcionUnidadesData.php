@@ -13,6 +13,7 @@ use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\EstadoPesaje;
 use App\Shared\Enums\_Generic\EstadoUnidad;
 use App\Shared\Enums\_Generic\EstadoVisita;
+use App\Shared\Enums\_Generic\MotivoTraslado;
 use App\Shared\Enums\_Generic\Periodo;
 use App\Shared\Helpers\CamposBloqueadosHelper;
 use App\Shared\Helpers\CorrelativoHelper;
@@ -1419,7 +1420,107 @@ class RecepcionUnidadesData
             );
         }
 
+        // Garantizar una guía base en `guia` por cada proveedor/cliente asociado.
+        self::asegurar_guias_entidades(
+            $idRecepcion,
+            $proveedores,
+            $clientes,
+            (int) $data['id_empleado_registro']
+        );
+
         return $idRecepcion;
+    }
+
+    /**
+     * Asegura que exista al menos una guía de Entrada activa en `guia` por cada
+     * proveedor y/o cliente asociado a una recepción de unidad, de modo que se
+     * puedan completar sus datos desde el módulo de Guías aunque no se hayan
+     * llenado al programar o recibir el vehículo.
+     *
+     * @param  array<int, int>  $proveedoresIds
+     * @param  array<int, int>  $clientesIds
+     */
+    public static function asegurar_guias_entidades(
+        int $idRecepcionUnidad,
+        array $proveedoresIds,
+        array $clientesIds = [],
+        ?int $idEmpleado = null
+    ): void {
+        $now = now()->toDateTimeString();
+
+        foreach (self::limpiar_ids($proveedoresIds) as $idProveedor) {
+            $existe = DB::table('guia')
+                ->where('id_recepcion_unidad', $idRecepcionUnidad)
+                ->where('momento', 'Entrada')
+                ->where('emisor', 'Proveedor')
+                ->where('id_proveedor_emisor', $idProveedor)
+                ->where(function ($q) {
+                    $q->whereNull('estado')
+                        ->orWhere('estado', '<>', EstadoBase::Eliminado->value);
+                })
+                ->exists();
+
+            if (! $existe) {
+                Guia::create([
+                    'id_empleado_registro' => $idEmpleado,
+                    'id_recepcion_unidad' => $idRecepcionUnidad,
+                    'momento' => 'Entrada',
+                    'emisor' => 'Proveedor',
+                    'id_empresa_emisora' => null,
+                    'id_cliente_emisor' => null,
+                    'id_proveedor_emisor' => $idProveedor,
+                    'con_no_conformidad' => 0,
+                    'peso_guia_remision' => 0,
+                    'peso_vehicular_total' => 0,
+                    'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+                    'sin_guia_transportista' => 0,
+                    'documentos' => json_encode([
+                        'guia_remitente' => null,
+                        'guia_transportista' => null,
+                        'nota_no_conformidad' => null,
+                    ]),
+                    'created_at' => $now,
+                    'estado' => EstadoBase::Activo->value,
+                ]);
+            }
+        }
+
+        foreach (self::limpiar_ids($clientesIds) as $idCliente) {
+            $existe = DB::table('guia')
+                ->where('id_recepcion_unidad', $idRecepcionUnidad)
+                ->where('momento', 'Entrada')
+                ->where('emisor', 'Cliente')
+                ->where('id_cliente_emisor', $idCliente)
+                ->where(function ($q) {
+                    $q->whereNull('estado')
+                        ->orWhere('estado', '<>', EstadoBase::Eliminado->value);
+                })
+                ->exists();
+
+            if (! $existe) {
+                Guia::create([
+                    'id_empleado_registro' => $idEmpleado,
+                    'id_recepcion_unidad' => $idRecepcionUnidad,
+                    'momento' => 'Entrada',
+                    'emisor' => 'Cliente',
+                    'id_empresa_emisora' => null,
+                    'id_cliente_emisor' => $idCliente,
+                    'id_proveedor_emisor' => null,
+                    'con_no_conformidad' => 0,
+                    'peso_guia_remision' => 0,
+                    'peso_vehicular_total' => 0,
+                    'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+                    'sin_guia_transportista' => 0,
+                    'documentos' => json_encode([
+                        'guia_remitente' => null,
+                        'guia_transportista' => null,
+                        'nota_no_conformidad' => null,
+                    ]),
+                    'created_at' => $now,
+                    'estado' => EstadoBase::Activo->value,
+                ]);
+            }
+        }
     }
 
     /**

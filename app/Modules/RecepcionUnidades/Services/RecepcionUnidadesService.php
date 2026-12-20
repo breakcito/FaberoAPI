@@ -455,8 +455,11 @@ class RecepcionUnidadesService
         }
 
         try {
-            $proveedores = DB::transaction(function () use ($id, $nuevosIds): array {
-                return RecepcionUnidadesData::sync_proveedores_recepcion($id, $nuevosIds);
+            $proveedores = DB::transaction(function () use ($id, $nuevosIds, $idEmpleado): array {
+                $lista = RecepcionUnidadesData::sync_proveedores_recepcion($id, $nuevosIds);
+                RecepcionUnidadesData::asegurar_guias_entidades($id, $nuevosIds, [], $idEmpleado);
+
+                return $lista;
             });
         } catch (\InvalidArgumentException $e) {
             return ApiResponse::error($e->getMessage(), 422);
@@ -511,8 +514,11 @@ class RecepcionUnidadesService
         $nuevosIds = self::limpiar_ids_positivos($idsCliente);
 
         try {
-            $clientes = DB::transaction(function () use ($id, $nuevosIds): array {
-                return RecepcionUnidadesData::sync_clientes_recepcion($id, $nuevosIds);
+            $clientes = DB::transaction(function () use ($id, $nuevosIds, $idEmpleado): array {
+                $lista = RecepcionUnidadesData::sync_clientes_recepcion($id, $nuevosIds);
+                RecepcionUnidadesData::asegurar_guias_entidades($id, [], $nuevosIds, $idEmpleado);
+
+                return $lista;
             });
         } catch (\InvalidArgumentException $e) {
             return ApiResponse::error($e->getMessage(), 422);

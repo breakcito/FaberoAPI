@@ -224,6 +224,7 @@ class ProgramarRecepcionService
         if ($tipoIngreso === ProgramarRecepcionData::TIPO_RECEPCION_MINERAL) {
             $proveedores = self::normalizar_ids($proveedoresCrudos);
             $data['proveedores'] = $proveedores;
+            $proveedoresConGuia = [];
 
             foreach ($guiasCrudas as $indice => $entrada) {
                 if (! is_array($entrada)) {
@@ -241,13 +242,41 @@ class ProgramarRecepcionService
                 $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
                 $documentos = self::resolver_documentos_guia($entrada, $archivos);
                 $guiaRow = self::armar_guia_entrada($entrada, $idProveedor, $documentos);
+                $data['guias'][] = $guiaRow;
+                $proveedoresConGuia[$idProveedor] = true;
+            }
 
-                if (self::guia_tiene_datos($guiaRow)) {
-                    $data['guias'][] = $guiaRow;
+            // Garantizar una fila en `guia` por cada proveedor seleccionado aunque no se llenen datos todavía.
+            foreach ($proveedores as $idProveedor) {
+                if (! isset($proveedoresConGuia[$idProveedor])) {
+                    $data['guias'][] = self::armar_guia_entrada([], $idProveedor, self::resolver_documentos_guia([], []));
                 }
             }
         } elseif ($tipoIngreso === ProgramarRecepcionData::TIPO_OTROS_SERVICIOS) {
-            $data['clientes'] = self::normalizar_ids($clientesCrudos);
+            $clientes = self::normalizar_ids($clientesCrudos);
+            $data['clientes'] = $clientes;
+
+            // Garantizar una fila en `guia` por cada cliente de Otros Servicios.
+            foreach ($clientes as $idCliente) {
+                $data['guias'][] = [
+                    'id' => null,
+                    'momento' => 'Entrada',
+                    'emisor' => 'Cliente',
+                    'id_empresa_emisora' => null,
+                    'id_cliente_emisor' => $idCliente,
+                    'id_proveedor_emisor' => null,
+                    'id_punto_origen' => null,
+                    'id_punto_destino' => null,
+                    'id_concesion' => null,
+                    'peso_guia_remision' => 0,
+                    'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+                    'fecha_emision' => null,
+                    'fecha_inicio_traslado' => null,
+                    'guia_remitente' => '',
+                    'guia_transportista' => '',
+                    'documentos' => self::resolver_documentos_guia([], []),
+                ];
+            }
         } elseif ($tipoIngreso === ProgramarRecepcionData::TIPO_DESPACHO_MINERAL) {
             $idDespacho = $data['id_despacho'];
             if (! $idDespacho) {
@@ -289,11 +318,16 @@ class ProgramarRecepcionService
 
                 $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
                 $documentos = self::resolver_documentos_guia($entrada, $archivos);
-                $guiaRow = self::armar_guia_despacho($entrada, $idEmpresaEmisora, $documentos);
+                $data['guias'][] = self::armar_guia_despacho($entrada, $idEmpresaEmisora, $documentos);
+            }
 
-                if (self::guia_tiene_datos($guiaRow)) {
-                    $data['guias'][] = $guiaRow;
-                }
+            // Garantizar al menos 1 registro de guía de salida para el despacho.
+            if (empty($data['guias'])) {
+                $data['guias'][] = self::armar_guia_despacho(
+                    ['id_punto_destino' => $despacho->id_punto_destino ?? null],
+                    $idEmpresaEmisora,
+                    self::resolver_documentos_guia([], [])
+                );
             }
         }
 

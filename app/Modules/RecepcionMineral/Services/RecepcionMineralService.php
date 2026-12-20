@@ -9,7 +9,6 @@ use App\Models\RecepcionUnidad;
 use App\Models\Vehiculo;
 use App\Modules\InterfacesPesosBalanzas\Data\InterfacesPesosBalanzasData;
 use App\Modules\RecepcionMineral\Data\RecepcionMineralData;
-use App\Shared\Enums\_Generic\CondicionIngreso;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\Periodo;
 use App\Shared\Helpers\ArchivoHelper;
@@ -66,6 +65,7 @@ class RecepcionMineralService
 
         // 1. Modificar la tabla correspondiente según el campo
         switch ($field) {
+            case 'tipo_ingreso':
             case 'condicion_ingreso':
                 $recepcion->tipo_ingreso = $value;
                 break;
@@ -171,13 +171,13 @@ class RecepcionMineralService
      * Los lotes eliminados lógicamente liberan su número: la secuencia no deja
      * huecos y el código se puede repetir.
      */
-    private static function generar_correlativo_lote(string $condicionIngreso, int $idEmpresa): array
+    private static function generar_correlativo_lote(string $tipoIngreso, int $idEmpresa): array
     {
-        $isComercial = $condicionIngreso === CondicionIngreso::Comercializacion->value;
-        $prefijo = $isComercial ? 'FB' : 'LT';
-        $filtros = $isComercial
-            ? ['id_empresa' => $idEmpresa, 'condicion_ingreso' => CondicionIngreso::Comercializacion->value]
-            : ['condicion_ingreso' => ['!=', CondicionIngreso::Comercializacion->value]];
+        $esOtrosServicios = $tipoIngreso === 'Otros Servicios';
+        $prefijo = $esOtrosServicios ? 'LT' : 'FB';
+        $filtros = $esOtrosServicios
+            ? ['correlativo' => ['like', '%-LT-%']]
+            : ['id_empresa' => $idEmpresa, 'correlativo' => ['like', '%-FB-%']];
 
         return CorrelativoHelper::generar(
             tabla: 'lote_mineral',
@@ -192,17 +192,16 @@ class RecepcionMineralService
     /**
      * Previsualiza el correlativo que se generará para el próximo lote.
      */
-    public static function preview_correlativo_lote(int $idEmpresa, string $condicionIngreso): array
+    public static function preview_correlativo_lote(int $idEmpresa, string $tipoIngreso = 'Recepción de Mineral'): array
     {
         return ApiResponse::success(
-            self::generar_correlativo_lote($condicionIngreso, $idEmpresa)
+            self::generar_correlativo_lote($tipoIngreso, $idEmpresa)
         );
     }
 
     public static function crear_lote(
         int $id,
         int $idEmpleadoRegistro,
-        ?string $condicionIngreso,
         int $idEmpresa,
         bool $particionar = false,
         ?string $correlativoManual = null,
@@ -213,26 +212,20 @@ class RecepcionMineralService
             return ApiResponse::error('No se encontró el registro de recepción.');
         }
 
-        // Condición de ingreso automática según el tipo_ingreso de la unidad:
-        //   - 'Recepción de Mineral' → Comercializacion
-        //   - 'Otros Servicios'      → OtrosServicios
+        // El tipo de lote se deriva directamente de recepcion_unidad.tipo_ingreso:
+        //   - 'Recepción de Mineral' (o null) → prefijo FB
+        //   - 'Otros Servicios'               → prefijo LT
         if ($recepcion->tipo_ingreso === 'Despacho de Mineral') {
             return ApiResponse::error('No se pueden crear lotes de recepción en una unidad de Despacho de Mineral.', 422);
         }
-        if ($recepcion->tipo_ingreso === 'Recepción de Mineral') {
-            $condicionIngreso = CondicionIngreso::Comercializacion->value;
-        } elseif ($recepcion->tipo_ingreso === 'Otros Servicios') {
-            $condicionIngreso = CondicionIngreso::OtrosServicios->value;
-        } elseif (empty($condicionIngreso)) {
-            $condicionIngreso = CondicionIngreso::Comercializacion->value;
-        }
+        $tipoIngreso = $recepcion->tipo_ingreso ?: 'Recepción de Mineral';
 
         $empresa = Empresa::find($idEmpresa);
         if (! $empresa) {
             return ApiResponse::error('No se encontró la empresa seleccionada.');
         }
 
-        $correlativoData = self::generar_correlativo_lote($condicionIngreso, $idEmpresa);
+        $correlativoData = self::generar_correlativo_lote($tipoIngreso, $idEmpresa);
         $correlativoAuto = $correlativoData['correlativo'];
         $numeroAuto = $correlativoData['numero_correlativo'];
 
@@ -266,7 +259,6 @@ class RecepcionMineralService
                     'id_recepcion_unidad' => null,
                     'id_empleado_registro' => $idEmpleadoRegistro,
                     'id_empresa' => $idEmpresa,
-                    'condicion_ingreso' => $condicionIngreso,
                     'correlativo' => $correlativo,
                     'numero_correlativo' => $numeroCorrelativo,
                     'con_codigo_temporal' => $conCodigoTemporal,
@@ -321,7 +313,6 @@ class RecepcionMineralService
             'id_recepcion_unidad' => $id,
             'id_empleado_registro' => $idEmpleadoRegistro,
             'id_empresa' => $idEmpresa,
-            'condicion_ingreso' => $condicionIngreso,
             'correlativo' => $correlativo,
             'numero_correlativo' => $numeroCorrelativo,
             'con_codigo_temporal' => $conCodigoTemporal,
@@ -675,59 +666,6 @@ class RecepcionMineralService
         // que fija `finalizar_particion_lote`. Tocarlos aquí destruiría el
         // agregado, por eso se ignoran en la edición del padre.
         $esPadreParticionado = (bool) $lote->particionado_desde_balanza;
-
-        // 1. Validar cambio de condición de ingreso y generar nuevo correlativo si aplica
-        $oldCondicion = $lote->condicion_ingreso;
-        $newCondicion = $data['condicion_ingreso'];
-
-        if ($oldCondicion !== $newCondicion) {
-            $cambios[] = [
-                'campo_bd' => 'condicion_ingreso',
-                'campo' => 'Condición de ingreso',
-                'valor_anterior' => $oldCondicion,
-                'valor_nuevo' => $newCondicion,
-            ];
-
-            // Regenerar el correlativo: el prefijo depende de la condición de
-            // ingreso (FB = comercialización, LT = otros servicios).
-            //
-            // `con_codigo_temporal` ya no sirve para esto: ahora significa
-            // "pendiente de muestreo" y es `true` en todos los lotes. La marca
-            // de "correlativo escrito a mano" es el `numero_correlativo` en
-            // NULL (cuando el operador escribe un correlativo custom, el
-            // número se borra). Si es manual, se preserva el correlativo.
-            $esCorrelativoManual = $lote->numero_correlativo === null;
-
-            if (! $esCorrelativoManual) {
-                $correlativoData = self::generar_correlativo_lote($newCondicion, $lote->id_empresa);
-
-                $cambios[] = [
-                    'campo_bd' => 'correlativo',
-                    'campo' => 'Correlativo del lote',
-                    'valor_anterior' => $lote->correlativo,
-                    'valor_nuevo' => $correlativoData['correlativo'],
-                ];
-
-                $lote->correlativo = $correlativoData['correlativo'];
-                $lote->numero_correlativo = $correlativoData['numero_correlativo'];
-
-                // Las particiones derivan su correlativo del padre
-                // ({correlativo}-{letra}); hay que realinearlas.
-                if ($esPadreParticionado) {
-                    $particiones = DB::table('particion_lote_mineral')
-                        ->where('id_lote_mineral', $loteId)
-                        ->where('estado', EstadoBase::Activo->value)
-                        ->get(['id', 'particion']);
-                    foreach ($particiones as $part) {
-                        DB::table('particion_lote_mineral')
-                            ->where('id', $part->id)
-                            ->update(['correlativo' => $lote->correlativo.'-'.$part->particion]);
-                    }
-                }
-            }
-
-            $lote->condicion_ingreso = $newCondicion;
-        }
 
         $ru = $lote->id_recepcion_unidad !== null
             ? RecepcionMineralData::get_recepcion_raw((int) $lote->id_recepcion_unidad)

@@ -263,6 +263,20 @@ class GuiasPrimerTramoService
         $idProveedorEmisor = self::to_nullable_int($data['id_proveedor_emisor'] ?? $data['id_proveedor'] ?? null);
         $idEmpresaEmisora = self::to_nullable_int($data['id_empresa_emisora'] ?? null);
         $idClienteEmisor = self::to_nullable_int($data['id_cliente_emisor'] ?? null);
+        $idConcesion = self::to_nullable_int($data['id_concesion'] ?? null);
+
+        if ($emisor === 'Proveedor') {
+            $idClienteEmisor = null;
+            $idEmpresaEmisora = null;
+        } elseif ($emisor === 'Cliente') {
+            $idProveedorEmisor = null;
+            $idEmpresaEmisora = null;
+            $idConcesion = null;
+        } elseif ($emisor === 'Empresa') {
+            $idProveedorEmisor = null;
+            $idClienteEmisor = null;
+            $idConcesion = null;
+        }
 
         return [
             'id_recepcion_unidad' => self::to_nullable_int($data['id_recepcion_unidad'] ?? null),
@@ -273,7 +287,7 @@ class GuiasPrimerTramoService
             'id_empresa_emisora' => $idEmpresaEmisora,
             'id_cliente_emisor' => $idClienteEmisor,
             'id_proveedor_emisor' => $idProveedorEmisor,
-            'id_concesion' => self::to_nullable_int($data['id_concesion'] ?? null),
+            'id_concesion' => $idConcesion,
             'con_no_conformidad' => filter_var($data['con_no_conformidad'] ?? false, FILTER_VALIDATE_BOOLEAN),
             'peso_guia_remision' => isset($data['peso_guia_remision']) && $data['peso_guia_remision'] !== null && $data['peso_guia_remision'] !== ''
                 ? round((float) $data['peso_guia_remision'], 6)
@@ -396,10 +410,6 @@ class GuiasPrimerTramoService
      */
     public static function crear_guia(array $data, array $items, array $archivos, ?Request $request = null): array
     {
-        if (empty($items)) {
-            return ApiResponse::error('Debe agregar al menos un item a la guía.');
-        }
-
         $sinGuiaTransportista = ! empty($data['sin_guia_transportista']);
         $guiaRemitente = trim((string) ($data['guia_remitente'] ?? ''));
         $guiaTransportista = $sinGuiaTransportista
@@ -456,7 +466,9 @@ class GuiasPrimerTramoService
                         'created_at' => $now,
                     ];
                 }
-                GuiasPrimerTramoData::insert_lotes_guia($rows);
+                if (count($rows) > 0) {
+                    GuiasPrimerTramoData::insert_lotes_guia($rows);
+                }
 
                 return $guiaId;
             });
@@ -475,10 +487,6 @@ class GuiasPrimerTramoService
      */
     public static function actualizar_guia(int $id, array $data, array $items, array $archivos, ?Request $request = null): array
     {
-        if (empty($items)) {
-            return ApiResponse::error('Debe agregar al menos un item a la guía.');
-        }
-
         $guiaPrevio = GuiasPrimerTramoData::get_guia_raw($id);
         if (! $guiaPrevio) {
             return ApiResponse::error('No se encontró la guía.', ['codigo' => 'NO_ENCONTRADA']);

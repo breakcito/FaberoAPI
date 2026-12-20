@@ -6,6 +6,7 @@ use App\Data\LotesMineralDisponiblesData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class GuiasPrimerTramoData
 {
@@ -53,7 +54,6 @@ class GuiasPrimerTramoData
             vc.id_empresa_transporte AS id_empresa_transporte_carreta,
             etc.razon_social AS empresa_transporte_carreta_razon_social,
             g.motivo_traslado,
-            NULL AS condicion_ingreso,
             g.fecha_inicio_traslado,
             g.fecha_emision,
             g.fecha_en_planta,
@@ -136,12 +136,12 @@ class GuiasPrimerTramoData
         }
 
         if (! empty($filters['fecha_inicio'])) {
-            $sql .= ' AND DATE(g.created_at) >= :fecha_inicio';
+            $sql .= ' AND DATE(COALESCE(g.fecha_emision, g.fecha_en_planta, g.created_at)) >= :fecha_inicio';
             $params['fecha_inicio'] = $filters['fecha_inicio'];
         }
 
         if (! empty($filters['fecha_fin'])) {
-            $sql .= ' AND DATE(g.created_at) <= :fecha_fin';
+            $sql .= ' AND DATE(COALESCE(g.fecha_emision, g.fecha_en_planta, g.created_at)) <= :fecha_fin';
             $params['fecha_fin'] = $filters['fecha_fin'];
         }
 
@@ -442,10 +442,27 @@ class GuiasPrimerTramoData
     }
 
     /**
-     * Unidades (recepciones de unidad) que todavía tienen items de mineral
-     * pendientes de asociar a una guía.
+     * Unidades (recepciones de unidad) que todavía tienen items de mineral,
+     * proveedores, clientes o despachos pendientes de asociar a una guía.
      *
-     * @return array<int, array{id: int, placa: ?string, fecha_hora_ingreso: ?string}>
+     * @return array<int, array{
+     *     id: int,
+     *     placa: ?string,
+     *     fecha_hora_ingreso: ?string,
+     *     tipo_ingreso: ?string,
+     *     id_vehiculo: ?int,
+     *     id_vehiculo_carreta: ?int,
+     *     id_empresa_transporte: ?int,
+     *     id_conductor: ?int,
+     *     id_despacho: ?int,
+     *     despacho_correlativo: ?string,
+     *     despacho_id_empresa: ?int,
+     *     despacho_id_cliente: ?int,
+     *     despacho_cliente_razon_social: ?string,
+     *     despacho_id_punto_destino: ?int,
+     *     proveedores_pendientes: array<int, array{id_proveedor: int, razon_social: string, ruc: ?string}>,
+     *     clientes_pendientes: array<int, array{id_cliente: int, razon_social: string, ruc: ?string}>
+     * }>
      */
     public static function get_unidades_disponibles(?int $idSucursal = null): array
     {
@@ -477,20 +494,100 @@ class GuiasPrimerTramoData
         WHERE g.id IS NULL
         ';
 
-        $params = [];
+        $sqlProveedores = '
+        SELECT DISTINCT
+            r.id,
+            v.placa,
+            COALESCE(r.fecha_hora_ingreso, r.fecha_estimada_llegada, r.created_at) AS fecha_hora_ingreso
+        FROM recepcion_unidad r
+        INNER JOIN proveedor_recepcion pr ON pr.id_recepcion_unidad = r.id
+        LEFT JOIN vehiculo v ON v.id = r.id_vehiculo
+        WHERE r.es_recepcion_ficticia = 0
+          AND NOT EXISTS (
+              SELECT 1
+              FROM guia g
+              WHERE g.id_recepcion_unidad = r.id
+                AND g.emisor = \'Proveedor\'
+                AND g.id_proveedor_emisor = pr.id_proveedor_minero
+                AND (g.estado IS NULL OR g.estado <> :estado_eliminado_prov)
+          )
+        ';
+
+        $sqlDespachos = '
+        SELECT DISTINCT
+            r.id,
+            v.placa,
+            COALESCE(r.fecha_hora_ingreso, r.fecha_estimada_llegada, r.created_at) AS fecha_hora_ingreso
+        FROM recepcion_unidad r
+        LEFT JOIN vehiculo v ON v.id = r.id_vehiculo
+        WHERE r.es_recepcion_ficticia = 0
+          AND r.tipo_ingreso = \'Despacho de Mineral\'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM guia g
+              WHERE g.id_recepcion_unidad = r.id
+                AND g.emisor = \'Empresa\'
+                AND (g.estado IS NULL OR g.estado <> :estado_eliminado_desp)
+          )
+        ';
+
+        $params = [
+            'estado_eliminado_prov' => EstadoBase::Eliminado->value,
+            'estado_eliminado_desp' => EstadoBase::Eliminado->value,
+        ];
+
+        $bloques = [$sqlLotes, $sqlParticiones];
+
         if ($idSucursal !== null) {
             $sqlLotes .= ' AND r.id_sucursal = :id_sucursal_lotes';
             $sqlParticiones .= ' AND ru.id_sucursal = :id_sucursal_particiones';
+            $sqlProveedores .= ' AND r.id_sucursal = :id_sucursal_prov';
+            $sqlDespachos .= ' AND r.id_sucursal = :id_sucursal_desp';
             $params['id_sucursal_lotes'] = $idSucursal;
             $params['id_sucursal_particiones'] = $idSucursal;
+            $params['id_sucursal_prov'] = $idSucursal;
+            $params['id_sucursal_desp'] = $idSucursal;
+            $bloques = [$sqlLotes, $sqlParticiones];
         }
 
-        $sql = 'SELECT * FROM ('.$sqlLotes.' UNION '.$sqlParticiones.') AS u
+        $bloques[] = $sqlProveedores;
+        $bloques[] = $sqlDespachos;
+
+        if (Schema::hasTable('cliente_recepcion')) {
+            $sqlClientes = '
+            SELECT DISTINCT
+                r.id,
+                v.placa,
+                COALESCE(r.fecha_hora_ingreso, r.fecha_estimada_llegada, r.created_at) AS fecha_hora_ingreso
+            FROM recepcion_unidad r
+            INNER JOIN cliente_recepcion cr ON cr.id_recepcion_unidad = r.id
+            LEFT JOIN vehiculo v ON v.id = r.id_vehiculo
+            WHERE r.es_recepcion_ficticia = 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM guia g
+                  WHERE g.id_recepcion_unidad = r.id
+                    AND g.emisor = \'Cliente\'
+                    AND g.id_cliente_emisor = cr.id_cliente
+                    AND (g.estado IS NULL OR g.estado <> :estado_eliminado_cli)
+              )
+            ';
+            $params['estado_eliminado_cli'] = EstadoBase::Eliminado->value;
+
+            if ($idSucursal !== null) {
+                $sqlClientes .= ' AND r.id_sucursal = :id_sucursal_cli';
+                $params['id_sucursal_cli'] = $idSucursal;
+            }
+
+            $bloques[] = $sqlClientes;
+        }
+
+        $sql = 'SELECT * FROM ('.implode(' UNION ', $bloques).') AS u
                 ORDER BY u.fecha_hora_ingreso DESC, u.id DESC';
 
         $rows = DB::select($sql, $params);
 
-        $unidades = [];
+        $ids = [];
         $vistos = [];
         foreach ($rows as $row) {
             $id = (int) $row->id;
@@ -498,11 +595,176 @@ class GuiasPrimerTramoData
                 continue;
             }
             $vistos[$id] = true;
+            $ids[] = $id;
+        }
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+
+        // 1. Datos de recepción, vehículo, transporte, conductor y despacho.
+        $recepcionesRows = DB::select(
+            "
+            SELECT
+                r.id,
+                v.placa,
+                r.tipo_ingreso,
+                r.id_vehiculo,
+                r.id_vehiculo_carreta,
+                r.id_empresa_transporte,
+                r.id_conductor,
+                r.id_despacho,
+                d.correlativo AS despacho_correlativo,
+                d.id_empresa AS despacho_id_empresa,
+                d.id_cliente AS despacho_id_cliente,
+                dc.razon_social AS despacho_cliente_razon_social,
+                d.id_punto_destino AS despacho_id_punto_destino,
+                COALESCE(r.fecha_hora_ingreso, r.fecha_estimada_llegada, r.created_at) AS fecha_hora_ingreso
+            FROM recepcion_unidad r
+            LEFT JOIN vehiculo v ON v.id = r.id_vehiculo
+            LEFT JOIN despacho d ON d.id = r.id_despacho
+            LEFT JOIN cliente dc ON dc.id = d.id_cliente
+            WHERE r.id IN ({$placeholders})
+            ",
+            $ids
+        );
+
+        $detallesPorId = [];
+        foreach ($recepcionesRows as $r) {
+            $detallesPorId[(int) $r->id] = $r;
+        }
+
+        // 2. Proveedores pendientes por unidad (proveedor_recepcion + lotes + particiones).
+        $estadoEliminado = EstadoBase::Eliminado->value;
+        $estadoActivo = EstadoBase::Activo->value;
+        $proveedoresRows = DB::select(
+            "
+            SELECT DISTINCT
+                pr.id_recepcion_unidad AS id_unidad,
+                p.id AS id_proveedor,
+                p.razon_social,
+                p.ruc
+            FROM proveedor_recepcion pr
+            INNER JOIN proveedor p ON p.id = pr.id_proveedor_minero
+            WHERE pr.id_recepcion_unidad IN ({$placeholders})
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM guia g
+                  WHERE g.id_recepcion_unidad = pr.id_recepcion_unidad
+                    AND g.emisor = 'Proveedor'
+                    AND g.id_proveedor_emisor = pr.id_proveedor_minero
+                    AND (g.estado IS NULL OR g.estado <> ?)
+              )
+            UNION
+            SELECT DISTINCT
+                l.id_recepcion_unidad AS id_unidad,
+                p.id AS id_proveedor,
+                p.razon_social,
+                p.ruc
+            FROM lote_mineral l
+            INNER JOIN proveedor p ON p.id = l.id_proveedor_minero
+            LEFT JOIN lote_guia lg ON lg.id_lote_mineral = l.id
+            WHERE l.id_recepcion_unidad IN ({$placeholders})
+              AND l.tiene_particion = 0
+              AND lg.id IS NULL
+              AND (l.estado IS NULL OR l.estado = ?)
+            UNION
+            SELECT DISTINCT
+                unp.id_unidad_resuelta AS id_unidad,
+                p.id AS id_proveedor,
+                p.razon_social,
+                p.ruc
+            FROM particion_lote_mineral pt
+            INNER JOIN lote_mineral lm ON lm.id = pt.id_lote_mineral
+            INNER JOIN proveedor p ON p.id = lm.id_proveedor_minero
+            ".LotesMineralDisponiblesData::join_unidad_particion_resuelta('pt', 'unp')."
+            LEFT JOIN lote_guia lg ON lg.id_particion_lote_mineral = pt.id
+            WHERE unp.id_unidad_resuelta IN ({$placeholders})
+              AND lg.id IS NULL
+              AND (pt.estado IS NULL OR pt.estado = ?)
+            ",
+            array_merge($ids, [$estadoEliminado], $ids, [$estadoActivo], $ids, [$estadoActivo])
+        );
+
+        $proveedoresPorUnidad = [];
+        foreach ($proveedoresRows as $pr) {
+            $idU = (int) $pr->id_unidad;
+            $idP = (int) $pr->id_proveedor;
+            $proveedoresPorUnidad[$idU][$idP] = [
+                'id_proveedor' => $idP,
+                'razon_social' => (string) $pr->razon_social,
+                'ruc' => $pr->ruc !== null ? (string) $pr->ruc : null,
+            ];
+        }
+
+        // 3. Clientes pendientes por unidad (si existe la tabla cliente_recepcion).
+        $clientesPorUnidad = [];
+        if (Schema::hasTable('cliente_recepcion')) {
+            $clientesRows = DB::select(
+                "
+                SELECT DISTINCT
+                    cr.id_recepcion_unidad AS id_unidad,
+                    c.id AS id_cliente,
+                    c.razon_social,
+                    c.ruc
+                FROM cliente_recepcion cr
+                INNER JOIN cliente c ON c.id = cr.id_cliente
+                WHERE cr.id_recepcion_unidad IN ({$placeholders})
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM guia g
+                      WHERE g.id_recepcion_unidad = cr.id_recepcion_unidad
+                        AND g.emisor = 'Cliente'
+                        AND g.id_cliente_emisor = cr.id_cliente
+                        AND (g.estado IS NULL OR g.estado <> ?)
+                  )
+                ",
+                array_merge($ids, [$estadoEliminado])
+            );
+
+            foreach ($clientesRows as $cr) {
+                $idU = (int) $cr->id_unidad;
+                $idC = (int) $cr->id_cliente;
+                $clientesPorUnidad[$idU][$idC] = [
+                    'id_cliente' => $idC,
+                    'razon_social' => (string) $cr->razon_social,
+                    'ruc' => $cr->ruc !== null ? (string) $cr->ruc : null,
+                ];
+            }
+        }
+
+        $unidades = [];
+        foreach ($ids as $id) {
+            $det = $detallesPorId[$id] ?? null;
+            if (! $det) {
+                continue;
+            }
+
+            $provs = array_values($proveedoresPorUnidad[$id] ?? []);
+            usort($provs, static fn (array $a, array $b): int => strcasecmp($a['razon_social'], $b['razon_social']));
+
+            $clis = array_values($clientesPorUnidad[$id] ?? []);
+            usort($clis, static fn (array $a, array $b): int => strcasecmp($a['razon_social'], $b['razon_social']));
 
             $unidades[] = [
                 'id' => $id,
-                'placa' => $row->placa !== null ? (string) $row->placa : null,
-                'fecha_hora_ingreso' => $row->fecha_hora_ingreso !== null ? (string) $row->fecha_hora_ingreso : null,
+                'placa' => $det->placa !== null ? (string) $det->placa : null,
+                'fecha_hora_ingreso' => $det->fecha_hora_ingreso !== null ? (string) $det->fecha_hora_ingreso : null,
+                'tipo_ingreso' => $det->tipo_ingreso !== null ? (string) $det->tipo_ingreso : null,
+                'id_vehiculo' => $det->id_vehiculo !== null ? (int) $det->id_vehiculo : null,
+                'id_vehiculo_carreta' => $det->id_vehiculo_carreta !== null ? (int) $det->id_vehiculo_carreta : null,
+                'id_empresa_transporte' => $det->id_empresa_transporte !== null ? (int) $det->id_empresa_transporte : null,
+                'id_conductor' => $det->id_conductor !== null ? (int) $det->id_conductor : null,
+                'id_despacho' => $det->id_despacho !== null ? (int) $det->id_despacho : null,
+                'despacho_correlativo' => $det->despacho_correlativo !== null ? (string) $det->despacho_correlativo : null,
+                'despacho_id_empresa' => $det->despacho_id_empresa !== null ? (int) $det->despacho_id_empresa : null,
+                'despacho_id_cliente' => $det->despacho_id_cliente !== null ? (int) $det->despacho_id_cliente : null,
+                'despacho_cliente_razon_social' => $det->despacho_cliente_razon_social !== null ? (string) $det->despacho_cliente_razon_social : null,
+                'despacho_id_punto_destino' => $det->despacho_id_punto_destino !== null ? (int) $det->despacho_id_punto_destino : null,
+                'proveedores_pendientes' => $provs,
+                'clientes_pendientes' => $clis,
             ];
         }
 
@@ -510,13 +772,60 @@ class GuiasPrimerTramoData
     }
 
     /**
-     * Proveedores de la carga de una unidad que aún tienen mineral pendiente de guía.
+     * Proveedores de una unidad que aún tienen mineral o guía pendiente de registrar.
      *
      * @return array<int, array{id_proveedor: int, razon_social: string, ruc: ?string}>
      */
     public static function get_proveedores_unidad(int $idUnidad): array
     {
-        return LotesMineralDisponiblesData::get_proveedores_carga_unidad_pendientes($idUnidad);
+        $proveedores = [];
+
+        foreach (LotesMineralDisponiblesData::get_proveedores_carga_unidad_pendientes($idUnidad) as $item) {
+            $proveedores[$item['id_proveedor']] = $item;
+        }
+
+        $rows = DB::select(
+            '
+            SELECT DISTINCT
+                p.id AS id_proveedor,
+                p.razon_social,
+                p.ruc
+            FROM proveedor_recepcion pr
+            INNER JOIN proveedor p ON p.id = pr.id_proveedor_minero
+            WHERE pr.id_recepcion_unidad = :id_unidad
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM guia g
+                  WHERE g.id_recepcion_unidad = pr.id_recepcion_unidad
+                    AND g.emisor = \'Proveedor\'
+                    AND g.id_proveedor_emisor = pr.id_proveedor_minero
+                    AND (g.estado IS NULL OR g.estado <> :estado_eliminado)
+              )
+            ',
+            [
+                'id_unidad' => $idUnidad,
+                'estado_eliminado' => EstadoBase::Eliminado->value,
+            ]
+        );
+
+        foreach ($rows as $row) {
+            $idProveedor = (int) $row->id_proveedor;
+            if (! isset($proveedores[$idProveedor])) {
+                $proveedores[$idProveedor] = [
+                    'id_proveedor' => $idProveedor,
+                    'razon_social' => (string) $row->razon_social,
+                    'ruc' => $row->ruc !== null ? (string) $row->ruc : null,
+                ];
+            }
+        }
+
+        $resultado = array_values($proveedores);
+        usort(
+            $resultado,
+            static fn (array $a, array $b): int => strcasecmp($a['razon_social'], $b['razon_social'])
+        );
+
+        return $resultado;
     }
 
     /**

@@ -24,7 +24,6 @@ class LoteMineral extends Model
         'id_empleado_fin_particion', // la persona que finalizo el proceso de pesado de partes de un lote en balanza
         'id_empleado_valida', //  la persona que valido la info del lote
         //
-        'condicion_ingreso', // Comercialización / Otros servicios 
         'correlativo', // Si es para otros servicios se usa LT, sino se usa FB: 26-LT-0003 | 26-FB-0003
         'numero_correlativo', // 3
         'con_codigo_temporal', // es temporal mientras el area de muestreo no lo confirme/acomode

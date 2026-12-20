@@ -4,7 +4,6 @@ namespace App\Modules\RecepcionMineral\Controllers;
 
 use App\Modules\RecepcionMineral\Services\RecepcionMineralService;
 use App\Services\CorreoService;
-use App\Shared\Enums\_Generic\CondicionIngreso;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -40,7 +39,7 @@ class RecepcionMineralController extends Controller
     public function validar_campo(Request $request, int $id): JsonResponse
     {
         $request->validate([
-            'field' => 'required|string|in:condicion_ingreso,placa,empresa_transporte,tipo_vehiculo,id_vehiculo_carreta,conductor,fecha_hora_ingreso',
+            'field' => 'required|string|in:tipo_ingreso,condicion_ingreso,placa,empresa_transporte,tipo_vehiculo,id_vehiculo_carreta,conductor,fecha_hora_ingreso',
             'value' => 'nullable',
         ]);
 
@@ -62,14 +61,12 @@ class RecepcionMineralController extends Controller
         }
 
         $request->validate([
-            'condicion_ingreso' => ['nullable', Rule::enum(CondicionIngreso::class)],
             'id_empresa' => ['required', 'integer', 'exists:empresa,id'],
             'particionar' => 'nullable|boolean',
             'correlativo' => 'nullable|string|max:20',
             'numero_correlativo' => 'nullable|integer|min:1',
         ]);
 
-        $condicionIngreso = $request->input('condicion_ingreso');
         $idEmpresa = (int) $request->input('id_empresa');
         $particionar = $request->boolean('particionar');
         $correlativoManual = $request->input('correlativo');
@@ -78,7 +75,6 @@ class RecepcionMineralController extends Controller
         return response()->json(RecepcionMineralService::crear_lote(
             $id,
             (int) $authUser->id_empleado,
-            $condicionIngreso,
             $idEmpresa,
             $particionar,
             $correlativoManual,
@@ -96,12 +92,12 @@ class RecepcionMineralController extends Controller
     {
         $request->validate([
             'id_empresa' => 'required|integer|exists:empresa,id',
-            'condicion_ingreso' => ['required', Rule::enum(CondicionIngreso::class)],
+            'tipo_ingreso' => 'nullable|string',
         ]);
 
         $result = RecepcionMineralService::preview_correlativo_lote(
             (int) $request->input('id_empresa'),
-            (string) $request->input('condicion_ingreso')
+            (string) ($request->input('tipo_ingreso') ?: 'Recepción de Mineral')
         );
 
         return response()->json($result);
@@ -277,7 +273,6 @@ class RecepcionMineralController extends Controller
             'id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
             'id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
             'id_conductor' => 'nullable|integer|exists:conductor,id',
-            'condicion_ingreso' => ['required', Rule::enum(CondicionIngreso::class)],
             'motivo' => 'nullable|string',
         ]);
 
@@ -294,7 +289,6 @@ class RecepcionMineralController extends Controller
             'id_vehiculo' => $request->input('id_vehiculo'),
             'id_empresa_transporte' => $request->input('id_empresa_transporte'),
             'id_conductor' => $request->input('id_conductor'),
-            'condicion_ingreso' => $request->input('condicion_ingreso'),
             'motivo' => $request->input('motivo'),
         ];
         if ($request->exists('id_punto_origen')) {

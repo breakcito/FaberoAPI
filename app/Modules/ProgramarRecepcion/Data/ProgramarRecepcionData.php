@@ -806,6 +806,24 @@ class ProgramarRecepcionData
                 DB::table('recepcion_unidad')->where('id', $id)->update($extraUpdate);
             }
 
+            // Garantizar una guía base por cada proveedor/cliente al confirmar ingreso.
+            $proveedoresIds = array_map(
+                static fn ($p) => (int) (is_array($p) ? ($p['id_proveedor'] ?? $p['id_proveedor_minero'] ?? 0) : ($p->id_proveedor ?? $p->id_proveedor_minero ?? 0)),
+                is_array($recepcion['proveedores'] ?? null) ? $recepcion['proveedores'] : []
+            );
+            $clientesIds = ($recepcion['tipo_ingreso'] ?? null) === self::TIPO_OTROS_SERVICIOS
+                ? array_map(
+                    static fn ($c) => (int) (is_array($c) ? ($c['id_cliente'] ?? 0) : ($c->id_cliente ?? 0)),
+                    is_array($recepcion['clientes'] ?? null) ? $recepcion['clientes'] : []
+                )
+                : [];
+            RecepcionUnidadesData::asegurar_guias_entidades(
+                $id,
+                $proveedoresIds,
+                $clientesIds,
+                $idEmpleadoRecepcion
+            );
+
             return true;
         });
     }

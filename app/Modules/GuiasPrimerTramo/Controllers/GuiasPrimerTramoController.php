@@ -3,7 +3,6 @@
 namespace App\Modules\GuiasPrimerTramo\Controllers;
 
 use App\Modules\GuiasPrimerTramo\Services\GuiasPrimerTramoService;
-use App\Shared\Enums\_Generic\CondicionIngreso;
 use App\Shared\Responses\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -184,7 +183,6 @@ class GuiasPrimerTramoController extends Controller
             'id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
             'id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
             'id_empresa_transporte_carreta' => 'nullable|integer|exists:empresa_transporte,id',
-            'condicion_ingreso' => ['nullable', 'string', Rule::enum(CondicionIngreso::class)],
             'motivo_traslado' => 'required|string|max:100',
             'fecha_inicio_traslado' => 'nullable|date',
             'fecha_emision' => 'nullable|date',
@@ -267,26 +265,31 @@ class GuiasPrimerTramoController extends Controller
         if ($emisor === 'Proveedor' && empty($idProveedorEmisor)) {
             return response()->json(ApiResponse::error('Debe indicar el proveedor emisor.'), 422);
         }
+        if ($emisor === 'Cliente' && empty($request->input('id_cliente_emisor'))) {
+            return response()->json(ApiResponse::error('Debe indicar el cliente emisor.'), 422);
+        }
+        if ($emisor === 'Empresa' && empty($request->input('id_empresa_emisora'))) {
+            return response()->json(ApiResponse::error('Debe indicar la empresa emisora.'), 422);
+        }
 
         $lotesRaw = $request->input('lotes');
         $lotes = is_string($lotesRaw) ? json_decode($lotesRaw, true) : $lotesRaw;
+        $lotes = is_array($lotes) ? $lotes : [];
 
-        if (! is_array($lotes) || count($lotes) === 0) {
-            return response()->json(ApiResponse::error('Debe agregar al menos un item a la guía.'), 422);
-        }
+        if (count($lotes) > 0) {
+            $errorItem = GuiasPrimerTramoService::validar_existencia_items($lotes, null);
+            if ($errorItem !== null) {
+                return response()->json(ApiResponse::error($errorItem), 422);
+            }
 
-        $errorItem = GuiasPrimerTramoService::validar_existencia_items($lotes, null);
-        if ($errorItem !== null) {
-            return response()->json(ApiResponse::error($errorItem), 422);
-        }
-
-        if ($emisor === 'Proveedor' && ! empty($idProveedorEmisor)) {
-            $inconsistencia = GuiasPrimerTramoService::validar_proveedor_items($lotes, (int) $idProveedorEmisor);
-            if ($inconsistencia !== null) {
-                return response()->json(
-                    ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
-                    422,
-                );
+            if ($emisor === 'Proveedor' && ! empty($idProveedorEmisor)) {
+                $inconsistencia = GuiasPrimerTramoService::validar_proveedor_items($lotes, (int) $idProveedorEmisor);
+                if ($inconsistencia !== null) {
+                    return response()->json(
+                        ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
+                        422,
+                    );
+                }
             }
         }
 
@@ -309,26 +312,31 @@ class GuiasPrimerTramoController extends Controller
         if ($emisor === 'Proveedor' && empty($idProveedorEmisor)) {
             return response()->json(ApiResponse::error('Debe indicar el proveedor emisor.'), 422);
         }
+        if ($emisor === 'Cliente' && empty($request->input('id_cliente_emisor'))) {
+            return response()->json(ApiResponse::error('Debe indicar el cliente emisor.'), 422);
+        }
+        if ($emisor === 'Empresa' && empty($request->input('id_empresa_emisora'))) {
+            return response()->json(ApiResponse::error('Debe indicar la empresa emisora.'), 422);
+        }
 
         $lotesRaw = $request->input('lotes');
         $lotes = is_string($lotesRaw) ? json_decode($lotesRaw, true) : $lotesRaw;
+        $lotes = is_array($lotes) ? $lotes : [];
 
-        if (! is_array($lotes) || count($lotes) === 0) {
-            return response()->json(ApiResponse::error('Debe agregar al menos un item a la guía.'), 422);
-        }
+        if (count($lotes) > 0) {
+            $errorItem = GuiasPrimerTramoService::validar_existencia_items($lotes, $id);
+            if ($errorItem !== null) {
+                return response()->json(ApiResponse::error($errorItem), 422);
+            }
 
-        $errorItem = GuiasPrimerTramoService::validar_existencia_items($lotes, $id);
-        if ($errorItem !== null) {
-            return response()->json(ApiResponse::error($errorItem), 422);
-        }
-
-        if ($emisor === 'Proveedor' && ! empty($idProveedorEmisor)) {
-            $inconsistencia = GuiasPrimerTramoService::validar_proveedor_items($lotes, (int) $idProveedorEmisor);
-            if ($inconsistencia !== null) {
-                return response()->json(
-                    ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
-                    422,
-                );
+            if ($emisor === 'Proveedor' && ! empty($idProveedorEmisor)) {
+                $inconsistencia = GuiasPrimerTramoService::validar_proveedor_items($lotes, (int) $idProveedorEmisor);
+                if ($inconsistencia !== null) {
+                    return response()->json(
+                        ApiResponse::error($inconsistencia['mensaje'], ['codigo' => $inconsistencia['codigo']]),
+                        422,
+                    );
+                }
             }
         }
 

@@ -2,7 +2,6 @@
 
 namespace App\Modules\CierreLeyes\Data;
 
-use App\Shared\Enums\_Generic\CondicionIngreso;
 use App\Shared\Enums\_Generic\EstadoPesaje;
 use App\Shared\Enums\_Generic\Periodo;
 use App\Shared\Helpers\CorrelativoHelper;
@@ -21,7 +20,7 @@ class CierreLeyesData
                 lm.id,
                 lm.correlativo,
                 lm.numero_correlativo,
-                lm.condicion_ingreso,
+                COALESCE(ru.tipo_ingreso, CASE WHEN lm.correlativo LIKE "%-LT-%" THEN "Otros Servicios" ELSE "Recepción de Mineral" END) AS tipo_ingreso,
                 lm.peso_inicial,
                 lm.peso_final,
                 lm.peso_neto,
@@ -38,7 +37,10 @@ class CierreLeyesData
                 OR
                 (lm.particionado_desde_balanza = 1 AND lm.particion_finalizada = 1 AND lm.id_recepcion_unidad IS NULL AND lm.peso_neto IS NOT NULL)
             )
-              AND lm.condicion_ingreso = "'.CondicionIngreso::Comercializacion->value.'"
+              AND (
+                  (lm.id_recepcion_unidad IS NOT NULL AND ru.tipo_ingreso = "Recepción de Mineral")
+                  OR (lm.id_recepcion_unidad IS NULL AND lm.correlativo NOT LIKE "%-LT-%")
+              )
               AND lm.id NOT IN (
                   SELECT ga.id_lote_mineral 
                   FROM grupo_analisis ga 
@@ -77,7 +79,7 @@ class CierreLeyesData
                 lm.id,
                 lm.correlativo,
                 lm.numero_correlativo,
-                lm.condicion_ingreso,
+                COALESCE(ru.tipo_ingreso, CASE WHEN lm.correlativo LIKE "%-LT-%" THEN "Otros Servicios" ELSE "Recepción de Mineral" END) AS tipo_ingreso,
                 lm.peso_neto,
                 lm.tipo_mineral,
                 lm.fecha_muestreo,
@@ -93,7 +95,10 @@ class CierreLeyesData
                 FROM grupo_analisis ga 
                 WHERE ga.id_lote_mineral IS NOT NULL AND ga.id_lote_mineral > 0
             )
-              AND lm.condicion_ingreso = "'.CondicionIngreso::Comercializacion->value.'"
+              AND (
+                  (lm.id_recepcion_unidad IS NOT NULL AND ru.tipo_ingreso = "Recepción de Mineral")
+                  OR (lm.id_recepcion_unidad IS NULL AND lm.correlativo NOT LIKE "%-LT-%")
+              )
         ';
 
         $bindings = [];
