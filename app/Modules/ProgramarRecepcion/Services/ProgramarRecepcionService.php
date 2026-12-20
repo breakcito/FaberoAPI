@@ -3,6 +3,7 @@
 namespace App\Modules\ProgramarRecepcion\Services;
 
 use App\Modules\ProgramarRecepcion\Data\ProgramarRecepcionData;
+use App\Modules\RecepcionUnidades\Services\RecepcionUnidadesService;
 use App\Modules\RecepcionUnidades\Services\UnidadesParaPesarNotifier;
 use App\Shared\Enums\_Generic\MotivoTraslado;
 use App\Shared\Helpers\ArchivoHelper;
@@ -122,7 +123,21 @@ class ProgramarRecepcionService
         array $overrides = [],
         ?string $observacion = null,
         array $archivosEvidencias = [],
+        ?array $guias = null,
+        array $guiasArchivos = [],
     ): array {
+        if ($guias !== null) {
+            $resGuias = RecepcionUnidadesService::set_guias(
+                $id,
+                $guias,
+                $idEmpleadoRecepcion,
+                $guiasArchivos,
+            );
+            if (! ($resGuias['success'] ?? false)) {
+                return $resGuias;
+            }
+        }
+
         $ok = ProgramarRecepcionData::confirmar_programacion(
             $id,
             $idEmpleadoRecepcion,

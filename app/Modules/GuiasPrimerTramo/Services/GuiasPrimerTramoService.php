@@ -659,13 +659,60 @@ class GuiasPrimerTramoService
     }
 
     /**
-     * Enviar por correo la guía firmada y sus documentos adjuntos.
+     * Enviar por correo la guía firmada y sus tickets de balanza adjuntos.
+     * Solo habilitado para guías de Recepción de Mineral con al menos un
+     * lote o partición con ticket de balanza.
+     *
+     * @param  array<string, mixed>  $archivosGuia
+     * @param  array<int, \Illuminate\Http\UploadedFile>  $ticketsPdf
      */
-    public static function enviar_correo(int $id, string $correo, ?string $mensaje = null): array
-    {
+    public static function enviar_correo(
+        int $id,
+        string $correo,
+        ?string $mensaje = null,
+        array $archivosGuia = [],
+        array $ticketsPdf = [],
+    ): array {
         $guia = GuiasPrimerTramoData::get_guia_by_id($id);
         if (! $guia) {
             return ApiResponse::error('No se encontró la guía.', ['codigo' => 'NO_ENCONTRADA']);
+        }
+
+        if (($guia['recepcion_tipo_ingreso'] ?? null) !== 'Recepción de Mineral') {
+            return ApiResponse::error(
+                'El envío por correo solo está disponible para guías de Recepción de Mineral.',
+                ['codigo' => 'SOLO_RECEPCION_MINERAL'],
+            );
+        }
+
+        $itemsConTicket = array_values(array_filter(
+            $guia['lotes'] ?? [],
+            static fn ($l): bool => isset($l->id_ticket_balanza) && $l->id_ticket_balanza !== null,
+        ));
+        if (count($itemsConTicket) === 0) {
+            return ApiResponse::error(
+                'La guía no tiene lotes o particiones con ticket de balanza asociado.',
+                ['codigo' => 'SIN_TICKETS_BALANZA'],
+            );
+        }
+
+        // Si el usuario subió o reemplazó archivos de guía desde el modal de correo, persistirlos.
+        $hayNuevoRemitente = isset($archivosGuia['guia_remitente']) && $archivosGuia['guia_remitente'] !== null;
+        $hayNuevoTransportista = isset($archivosGuia['guia_transportista']) && $archivosGuia['guia_transportista'] !== null;
+        if ($hayNuevoRemitente || $hayNuevoTransportista) {
+            $docsPrevios = is_array($guia['documentos'] ?? null) ? $guia['documentos'] : [];
+            $docsActualizados = self::build_documentos(
+                $archivosGuia,
+                $docsPrevios,
+                (bool) ($guia['sin_guia_transportista'] ?? false),
+            );
+            GuiasPrimerTramoData::update_guia($id, [
+                'documentos' => json_encode($docsActualizados),
+            ]);
+            $guiaRecargada = GuiasPrimerTramoData::get_guia_by_id($id);
+            if ($guiaRecargada !== null) {
+                $guia = $guiaRecargada;
+            }
         }
 
         $emisorNombre = match ($guia['emisor'] ?? 'Proveedor') {
@@ -673,6 +720,13 @@ class GuiasPrimerTramoService
             'Cliente' => $guia['cliente_razon_social'] ?? null,
             default => $guia['proveedor_razon_social'] ?? null,
         };
+
+        $ticketsResumen = array_map(static fn ($item): array => [
+            'correlativo' => $item->correlativo ?? null,
+            'ticket_correlativo' => $item->ticket_correlativo ?? null,
+            'tipo_item' => $item->tipo_item ?? null,
+            'peso_neto' => $item->balanza_peso_neto ?? $item->peso_neto ?? null,
+        ], $itemsConTicket);
 
         $datosGuia = [
             'guia_remitente' => $guia['guia_remitente'] ?? null,
@@ -682,6 +736,7 @@ class GuiasPrimerTramoService
             'fecha_emision' => $guia['fecha_emision'] ?? null,
             'emisor_nombre' => $emisorNombre,
             'mensaje' => $mensaje !== null && trim($mensaje) !== '' ? trim($mensaje) : null,
+            'tickets' => $ticketsResumen,
         ];
 
         $adjuntos = [];
@@ -696,6 +751,21 @@ class GuiasPrimerTramoService
             }
         }
 
-        return CorreoService::enviar_guia_firmada($correo, $datosGuia, $adjuntos);
+        foreach ($ticketsPdf as $pdfFile) {
+            $realPath = $pdfFile->getRealPath();
+            if ($realPath) {
+                $adjuntos[] = [
+                    'path' => $realPath,
+                    'nombre_original' => $pdfFile->getClientOriginalName(),
+                ];
+            }
+        }
+
+        $res = CorreoService::enviar_guia_firmada($correo, $datosGuia, $adjuntos);
+        if (($res['success'] ?? false) === true && is_array($res['data'] ?? null)) {
+            $res['data']['guia'] = $guia;
+        }
+
+        return $res;
     }
 }

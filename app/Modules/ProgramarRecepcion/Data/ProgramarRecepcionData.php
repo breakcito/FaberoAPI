@@ -61,129 +61,25 @@ class ProgramarRecepcionData
     /**
      * Obtener programaciones (recepciones con es_programacion = 1) o una por ID.
      *
-     * Usa la misma consulta y normalización para listado y registro único,
-     * garantizando idéntica estructura de respuesta (patrón `EmpresasData`).
+     * Delega directamente en `RecepcionUnidadesData::get_recepciones()` para
+     * garantizar una única consulta SQL y la misma estructura en listado,
+     * detalle, creación y confirmación.
      *
      * @param  array<string, mixed>  $filtros
      * @return array<int, object>|array<string, mixed>|null
      */
     public static function get_programaciones(array $filtros = [], ?int $id = null): array|null
     {
-        $sql = '
-        SELECT
-            ru.id,
-            ru.id_empleado_recepcion AS id_empleado_registro,
-            CONCAT(emp_reg.nombre, " ", emp_reg.apellido) AS empleado_registro_nombre,
-            ru.id_vehiculo,
-            v.placa AS vehiculo_placa,
-            ru.id_vehiculo_carreta,
-            vc.placa AS vehiculo_carreta_placa,
-            ru.id_empresa_transporte,
-            et.razon_social AS empresa_transporte_razon_social,
-            ru.id_tipo_vehiculo,
-            tv.nombre AS tipo_vehiculo_nombre,
-            ru.id_conductor,
-            CONCAT(c.nombre, " ", c.apellido) AS conductor_nombre_completo,
-            c.dni AS conductor_dni,
-            c.numero_licencia AS conductor_numero_licencia,
-            ru.tipo_ingreso,
-            ru.id_despacho,
-            d.correlativo AS despacho_correlativo,
-            d.id_cliente AS despacho_cliente_id,
-            dc.razon_social AS despacho_cliente_razon_social,
-            d.id_empresa AS despacho_empresa_id,
-            d.id_punto_destino AS despacho_punto_destino_id,
-            ru.estado_despacho,
-            ru.fecha_llegada_cliente,
-            ru.fecha_hora_ingreso,
-            ru.evidencias,
-            ru.observacion,
-            ru.log_cambios,
-            ru.estado,
-            ru.estado_salida,
-            ru.fecha_hora_salida,
-            ru.observacion_salida,
-            ru.id_sucursal,
-            ru.fecha_hora_inicio_pesaje,
-            ru.fecha_hora_final_pesaje,
-            ru.estado_pesaje,
-            ru.id_empleado_autoriza,
-            CONCAT(emp_aut.nombre, " ", emp_aut.apellido) AS empleado_autoriza_nombre,
-            ru.id_empleado_recepcion,
-            CONCAT(emp_rec.nombre, " ", emp_rec.apellido) AS empleado_recepcion_nombre,
-            ru.es_programacion,
-            ru.fecha_estimada_llegada,
-            ru.estado_ingreso,
-            ru.es_recepcion_ficticia,
-            ru.id_ticket_recepcion_unidades,
-            ru.campos_bloqueados,
-            tru.correlativo AS ticket_correlativo,
-            tru.numero_correlativo AS ticket_numero_correlativo,
-            ru.created_at
-        FROM
-            recepcion_unidad ru
-        LEFT JOIN ticket_recepcion_unidades tru ON tru.id = ru.id_ticket_recepcion_unidades
-        LEFT JOIN empleado emp_reg ON emp_reg.id = ru.id_empleado_recepcion
-        LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
-        LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
-        INNER JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
-        LEFT JOIN tipo_vehiculo tv ON tv.id = ru.id_tipo_vehiculo
-        LEFT JOIN conductor c ON c.id = ru.id_conductor
-        LEFT JOIN despacho d ON d.id = ru.id_despacho
-        LEFT JOIN cliente dc ON dc.id = d.id_cliente
-        LEFT JOIN empleado emp_aut ON emp_aut.id = ru.id_empleado_autoriza
-        LEFT JOIN empleado emp_rec ON emp_rec.id = ru.id_empleado_recepcion
-        WHERE ru.es_recepcion_ficticia = 0
-        ';
-
-        $params = [];
-
         if ($id !== null) {
-            $sql .= ' AND ru.id = :id LIMIT 1';
-            $params['id'] = $id;
-
-            $item = DB::selectOne($sql, $params);
-            if (! $item) {
-                return null;
-            }
-
-            self::normalizar_fila_programacion($item);
-            self::hidratar_relaciones([$item]);
-
-            return (array) $item;
+            return RecepcionUnidadesData::get_recepcion_by_id($id);
         }
 
-        $sql .= ' AND ru.es_programacion = 1';
-
-        $estado = $filtros['estado_confirmacion'] ?? null;
-        if ($estado === 'pendientes' || ($estado === null && ($filtros['solo_pendientes'] ?? false) === true)) {
-            $sql .= ' AND ru.fecha_hora_ingreso IS NULL';
-        } elseif ($estado === 'confirmadas') {
-            $sql .= ' AND ru.fecha_hora_ingreso IS NOT NULL';
-        }
-
-        $referenciaFecha = 'DATE(COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at))';
-        $esPendiente = '(ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL)';
-
-        if (! empty($filtros['fecha_inicio'])) {
-            $sql .= ' AND ('.$esPendiente.' OR '.$referenciaFecha.' >= :fecha_inicio)';
-            $params['fecha_inicio'] = $filtros['fecha_inicio'];
-        }
-        if (! empty($filtros['fecha_fin'])) {
-            $sql .= ' AND ('.$esPendiente.' OR '.$referenciaFecha.' <= :fecha_fin)';
-            $params['fecha_fin'] = $filtros['fecha_fin'];
-        }
-
-        $sql .= ' ORDER BY COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at) DESC';
-
-        $results = DB::select($sql, $params);
-        foreach ($results as $item) {
-            self::normalizar_fila_programacion($item);
-        }
-
-        self::hidratar_relaciones($results);
-
-        return $results;
+        return RecepcionUnidadesData::get_recepciones(
+            array_merge($filtros, [
+                'solo_programaciones' => true,
+                'orden_programacion' => true,
+            ])
+        );
     }
 
     /**
@@ -193,18 +89,7 @@ class ProgramarRecepcionData
      */
     public static function get_programacion_by_id(int $id): ?array
     {
-        $row = self::get_programaciones(id: $id);
-
-        return is_array($row) ? $row : null;
-    }
-
-    private static function normalizar_fila_programacion(object $item): void
-    {
-        $item->es_programacion = (int) ($item->es_programacion ?? 0) === 1;
-        $item->es_recepcion_ficticia = (int) ($item->es_recepcion_ficticia ?? 0) === 1;
-        $item->evidencias = self::normalizar_evidencias($item->evidencias ?? null);
-        $item->log_cambios = self::normalizar_log_cambios($item->log_cambios ?? null);
-        $item->campos_bloqueados = CamposBloqueadosHelper::normalizar($item->campos_bloqueados ?? null);
+        return RecepcionUnidadesData::get_recepcion_by_id($id);
     }
 
     /**

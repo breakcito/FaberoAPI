@@ -105,12 +105,32 @@ class GuiasPrimerTramoController extends Controller
         $validated = $request->validate([
             'correo' => 'required|email',
             'mensaje' => 'nullable|string|max:1000',
+            'documento_guia_remitente' => 'nullable|file|max:10240',
+            'documento_guia_transportista' => 'nullable|file|max:10240',
+            'tickets_pdf' => 'nullable|array',
+            'tickets_pdf.*' => 'file|mimes:pdf|max:10240',
         ]);
+
+        $archivosGuia = [
+            'guia_remitente' => $request->hasFile('documento_guia_remitente')
+                ? $request->file('documento_guia_remitente')
+                : null,
+            'guia_transportista' => $request->hasFile('documento_guia_transportista')
+                ? $request->file('documento_guia_transportista')
+                : null,
+        ];
+
+        $ticketsPdf = $request->file('tickets_pdf', []);
+        if (! is_array($ticketsPdf)) {
+            $ticketsPdf = $ticketsPdf ? [$ticketsPdf] : [];
+        }
 
         $resultado = GuiasPrimerTramoService::enviar_correo(
             $id,
             (string) $validated['correo'],
             $validated['mensaje'] ?? null,
+            $archivosGuia,
+            $ticketsPdf,
         );
 
         return response()->json($resultado, $this->http_status_from_service_result($resultado));
@@ -135,7 +155,7 @@ class GuiasPrimerTramoController extends Controller
         if (is_array($errors) && isset($errors['codigo'])) {
             return match ($errors['codigo']) {
                 'NO_ENCONTRADA' => 404,
-                'GUIA_DUPLICADA', 'PROVEEDOR_ITEM_INCONSISTENTE' => 422,
+                'GUIA_DUPLICADA', 'PROVEEDOR_ITEM_INCONSISTENTE', 'SOLO_RECEPCION_MINERAL', 'SIN_TICKETS_BALANZA' => 422,
                 default => 200,
             };
         }

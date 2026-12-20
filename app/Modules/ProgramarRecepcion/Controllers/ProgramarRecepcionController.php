@@ -148,12 +148,20 @@ class ProgramarRecepcionController extends Controller
             }
         }
 
+        $guias = $request->has('guias') ? self::decodificar_guias($request->input('guias')) : null;
+        $guiasArchivos = $request->file('guias_archivos', []);
+        if (! is_array($guiasArchivos)) {
+            $guiasArchivos = [];
+        }
+
         return response()->json(ProgramarRecepcionService::confirmar_programacion(
             $id,
             (int) $authUser->id_empleado,
             $overrides,
             $observacion,
             $archivos,
+            $guias,
+            $guiasArchivos,
         ));
     }
 

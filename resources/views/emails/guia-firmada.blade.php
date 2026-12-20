@@ -47,6 +47,29 @@
                 </tr>
             @endif
         </table>
+        @if(!empty($datosGuia['tickets']))
+            <p style="font-weight: bold; font-size: 13px; margin: 16px 0 6px; color: #312e81;">Tickets de balanza adjuntos:</p>
+            <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 13px;">
+                <thead>
+                    <tr style="background: #f3f4f6;">
+                        <th style="padding: 6px 8px; text-align: left; border-bottom: 1px solid #e5e7eb;">Item</th>
+                        <th style="padding: 6px 8px; text-align: left; border-bottom: 1px solid #e5e7eb;">Ticket</th>
+                        <th style="padding: 6px 8px; text-align: right; border-bottom: 1px solid #e5e7eb;">P. Neto (kg)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach($datosGuia['tickets'] as $t)
+                        <tr>
+                            <td style="padding: 5px 8px; border-bottom: 1px solid #f3f4f6;">{{ $t['correlativo'] ?? '—' }}</td>
+                            <td style="padding: 5px 8px; border-bottom: 1px solid #f3f4f6;">{{ $t['ticket_correlativo'] ?? '—' }}</td>
+                            <td style="padding: 5px 8px; border-bottom: 1px solid #f3f4f6; text-align: right;">
+                                {{ isset($t['peso_neto']) && $t['peso_neto'] !== null ? number_format((float) $t['peso_neto'], 2) : '—' }}
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        @endif
         @if(!empty($datosGuia['mensaje']))
             <p style="background: #f3f4f6; padding: 10px 12px; border-radius: 6px; font-size: 13px;">{{ $datosGuia['mensaje'] }}</p>
         @endif

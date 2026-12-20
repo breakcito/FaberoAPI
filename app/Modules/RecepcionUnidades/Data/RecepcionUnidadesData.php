@@ -38,9 +38,13 @@ class RecepcionUnidadesData
     public const EMISORES_VALIDOS = ['Empresa', 'Proveedor', 'Cliente'];
 
     /**
-     * Obtener lista de recepciones de unidades con filtros dinámicos.
+     * Obtener lista de recepciones/programaciones de unidades con filtros dinámicos,
+     * o un registro único por ID usando la misma consulta SQL y normalización.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<int, object>
      */
-    public static function get_recepciones(array $filters = []): array
+    public static function get_recepciones(array $filters = [], ?int $id = null): array
     {
         $sql = '
         SELECT
@@ -60,6 +64,14 @@ class RecepcionUnidadesData
             c.dni AS conductor_dni,
             c.numero_licencia AS conductor_numero_licencia,
             ru.tipo_ingreso,
+            ru.id_despacho,
+            d.correlativo AS despacho_correlativo,
+            d.id_cliente AS despacho_cliente_id,
+            dc.razon_social AS despacho_cliente_razon_social,
+            d.id_empresa AS despacho_empresa_id,
+            d.id_punto_destino AS despacho_punto_destino_id,
+            ru.estado_despacho,
+            ru.fecha_llegada_cliente,
             ru.fecha_hora_ingreso,
             ru.evidencias,
             ru.observacion,
@@ -68,22 +80,23 @@ class RecepcionUnidadesData
             ru.estado_salida,
             ru.fecha_hora_salida,
             ru.observacion_salida,
+            ru.id_sucursal,
+            ru.fecha_hora_inicio_pesaje,
+            ru.fecha_hora_final_pesaje,
             ru.estado_pesaje,
             ru.id_empleado_autoriza,
             CONCAT(emp_aut.nombre, " ", emp_aut.apellido) AS empleado_autoriza_nombre,
             ru.id_empleado_recepcion,
             CONCAT(emp_rec.nombre, " ", emp_rec.apellido) AS empleado_recepcion_nombre,
             ru.es_programacion,
-            ru.id_despacho,
-            ru.fecha_llegada_cliente,
-            ru.estado_despacho,
             ru.fecha_estimada_llegada,
             ru.estado_ingreso,
             ru.es_recepcion_ficticia,
             ru.id_ticket_recepcion_unidades,
             ru.campos_bloqueados,
             tru.correlativo AS ticket_correlativo,
-            tru.numero_correlativo AS ticket_numero_correlativo
+            tru.numero_correlativo AS ticket_numero_correlativo,
+            ru.created_at
         FROM
             recepcion_unidad ru
         LEFT JOIN ticket_recepcion_unidades tru ON tru.id = ru.id_ticket_recepcion_unidades
@@ -93,6 +106,8 @@ class RecepcionUnidadesData
         INNER JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
         LEFT JOIN tipo_vehiculo tv ON tv.id = ru.id_tipo_vehiculo
         LEFT JOIN conductor c ON c.id = ru.id_conductor
+        LEFT JOIN despacho d ON d.id = ru.id_despacho
+        LEFT JOIN cliente dc ON dc.id = d.id_cliente
         LEFT JOIN empleado emp_aut ON emp_aut.id = ru.id_empleado_autoriza
         LEFT JOIN empleado emp_rec ON emp_rec.id = ru.id_empleado_recepcion
         WHERE 1 = 1
@@ -101,38 +116,70 @@ class RecepcionUnidadesData
 
         $params = [];
 
-        if (! empty($filters['fecha_inicio'])) {
-            $sql .= ' AND ((ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL) OR COALESCE(ru.fecha_hora_ingreso, ru.created_at) >= :fecha_inicio)';
-            $params['fecha_inicio'] = $filters['fecha_inicio'].' 00:00:00';
-        }
+        if ($id !== null) {
+            $sql .= ' AND ru.id = :id LIMIT 1';
+            $params['id'] = $id;
+        } else {
+            if (! empty($filters['solo_programaciones'])) {
+                $sql .= ' AND ru.es_programacion = 1';
+            }
 
-        if (! empty($filters['fecha_fin'])) {
-            $sql .= ' AND ((ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL) OR COALESCE(ru.fecha_hora_ingreso, ru.created_at) <= :fecha_fin)';
-            $params['fecha_fin'] = $filters['fecha_fin'].' 23:59:59';
-        }
+            $estadoConfirmacion = $filters['estado_confirmacion'] ?? null;
+            if ($estadoConfirmacion === 'pendientes' || ($estadoConfirmacion === null && ($filters['solo_pendientes'] ?? false) === true)) {
+                $sql .= ' AND ru.fecha_hora_ingreso IS NULL';
+            } elseif ($estadoConfirmacion === 'confirmadas') {
+                $sql .= ' AND ru.fecha_hora_ingreso IS NOT NULL';
+            }
 
-        if (! empty($filters['placa'])) {
-            $sql .= ' AND v.placa LIKE :placa';
-            $params['placa'] = '%'.$filters['placa'].'%';
-        }
+            $esOrdenProgramacion = ! empty($filters['orden_programacion']);
 
-        if (! empty($filters['id_empresa_transporte'])) {
-            $sql .= ' AND ru.id_empresa_transporte = :id_empresa_transporte';
-            $params['id_empresa_transporte'] = (int) $filters['id_empresa_transporte'];
-        }
+            if (! empty($filters['fecha_inicio'])) {
+                if ($esOrdenProgramacion) {
+                    $sql .= ' AND ((ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL) OR DATE(COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at)) >= :fecha_inicio)';
+                    $params['fecha_inicio'] = $filters['fecha_inicio'];
+                } else {
+                    $sql .= ' AND ((ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL) OR COALESCE(ru.fecha_hora_ingreso, ru.created_at) >= :fecha_inicio)';
+                    $params['fecha_inicio'] = $filters['fecha_inicio'].' 00:00:00';
+                }
+            }
 
-        if (! empty($filters['tipo_ingreso'])) {
-            $sql .= ' AND ru.tipo_ingreso = :tipo_ingreso';
-            $params['tipo_ingreso'] = $filters['tipo_ingreso'];
-        }
+            if (! empty($filters['fecha_fin'])) {
+                if ($esOrdenProgramacion) {
+                    $sql .= ' AND ((ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL) OR DATE(COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at)) <= :fecha_fin)';
+                    $params['fecha_fin'] = $filters['fecha_fin'];
+                } else {
+                    $sql .= ' AND ((ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL) OR COALESCE(ru.fecha_hora_ingreso, ru.created_at) <= :fecha_fin)';
+                    $params['fecha_fin'] = $filters['fecha_fin'].' 23:59:59';
+                }
+            }
 
-        $sql .= ' ORDER BY
-            CASE ru.estado
-                WHEN \'En Planta\' THEN 0
-                WHEN \'Fuera de Planta\' THEN 2
-                ELSE 1
-            END ASC,
-            COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at) DESC;';
+            if (! empty($filters['placa'])) {
+                $sql .= ' AND v.placa LIKE :placa';
+                $params['placa'] = '%'.$filters['placa'].'%';
+            }
+
+            if (! empty($filters['id_empresa_transporte'])) {
+                $sql .= ' AND ru.id_empresa_transporte = :id_empresa_transporte';
+                $params['id_empresa_transporte'] = (int) $filters['id_empresa_transporte'];
+            }
+
+            if (! empty($filters['tipo_ingreso'])) {
+                $sql .= ' AND ru.tipo_ingreso = :tipo_ingreso';
+                $params['tipo_ingreso'] = $filters['tipo_ingreso'];
+            }
+
+            if ($esOrdenProgramacion) {
+                $sql .= ' ORDER BY COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at) DESC;';
+            } else {
+                $sql .= ' ORDER BY
+                    CASE ru.estado
+                        WHEN \'En Planta\' THEN 0
+                        WHEN \'Fuera de Planta\' THEN 2
+                        ELSE 1
+                    END ASC,
+                    COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at) DESC;';
+            }
+        }
 
         $results = DB::select($sql, $params);
 
@@ -142,11 +189,13 @@ class RecepcionUnidadesData
         $guiasPorRecepcion = self::get_guias_por_recepcion($ids);
 
         foreach ($results as $item) {
-            $id = (int) $item->id;
+            $idRecep = (int) $item->id;
+            $item->es_programacion = (int) ($item->es_programacion ?? 0) === 1;
+            $item->es_recepcion_ficticia = (int) ($item->es_recepcion_ficticia ?? 0) === 1;
             $item->evidencias = self::normalizar_evidencias($item->evidencias ?? null);
             $item->log_cambios = self::normalizar_log_cambios($item->log_cambios ?? null);
 
-            $guiasUnidad = $guiasPorRecepcion[$id] ?? [];
+            $guiasUnidad = $guiasPorRecepcion[$idRecep] ?? [];
             $guiasEntrada = array_values(array_filter(
                 $guiasUnidad,
                 static fn (array $g): bool => ($g['momento'] ?? 'Entrada') === 'Entrada'
@@ -158,8 +207,8 @@ class RecepcionUnidadesData
 
             self::hidratar_contrato_guias(
                 $item,
-                $proveedoresPorRecepcion[$id] ?? [],
-                $clientesPorRecepcion[$id] ?? [],
+                $proveedoresPorRecepcion[$idRecep] ?? [],
+                $clientesPorRecepcion[$idRecep] ?? [],
                 $guiasEntrada,
                 $guiasSalida
             );
@@ -170,100 +219,13 @@ class RecepcionUnidadesData
     }
 
     /**
-     * Obtener recepción específica por su ID.
+     * Obtener recepción específica por su ID (reutiliza la consulta unificada de `get_recepciones`).
      */
     public static function get_recepcion_by_id(int $id): ?array
     {
-        $sql = '
-        SELECT
-            ru.id,
-            ru.id_empleado_recepcion AS id_empleado_registro,
-            CONCAT(emp_reg.nombre, " ", emp_reg.apellido) AS empleado_registro_nombre,
-            ru.id_vehiculo,
-            v.placa AS vehiculo_placa,
-            ru.id_vehiculo_carreta,
-            vc.placa AS vehiculo_carreta_placa,
-            ru.id_empresa_transporte,
-            et.razon_social AS empresa_transporte_razon_social,
-            ru.id_tipo_vehiculo,
-            tv.nombre AS tipo_vehiculo_nombre,
-            ru.id_conductor,
-            CONCAT(c.nombre, " ", c.apellido) AS conductor_nombre_completo,
-            c.dni AS conductor_dni,
-            c.numero_licencia AS conductor_numero_licencia,
-            ru.tipo_ingreso,
-            ru.fecha_hora_ingreso,
-            ru.evidencias,
-            ru.observacion,
-            ru.log_cambios,
-            ru.estado,
-            ru.estado_salida,
-            ru.fecha_hora_salida,
-            ru.observacion_salida,
-            ru.id_sucursal AS id_sucursal,
-            ru.fecha_hora_inicio_pesaje,
-            ru.fecha_hora_final_pesaje,
-            ru.estado_pesaje,
-            ru.id_empleado_autoriza,
-            CONCAT(emp_aut.nombre, " ", emp_aut.apellido) AS empleado_autoriza_nombre,
-            ru.id_empleado_recepcion,
-            CONCAT(emp_rec.nombre, " ", emp_rec.apellido) AS empleado_recepcion_nombre,
-            ru.es_programacion,
-            ru.id_despacho,
-            ru.fecha_llegada_cliente,
-            ru.estado_despacho,
-            ru.fecha_estimada_llegada,
-            ru.estado_ingreso,
-            ru.es_recepcion_ficticia,
-            ru.id_ticket_recepcion_unidades,
-            ru.campos_bloqueados,
-            tru.correlativo AS ticket_correlativo,
-            tru.numero_correlativo AS ticket_numero_correlativo
-        FROM
-            recepcion_unidad ru
-        LEFT JOIN ticket_recepcion_unidades tru ON tru.id = ru.id_ticket_recepcion_unidades
-        LEFT JOIN empleado emp_reg ON emp_reg.id = ru.id_empleado_recepcion
-        LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
-        LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
-        INNER JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
-        LEFT JOIN tipo_vehiculo tv ON tv.id = ru.id_tipo_vehiculo
-        LEFT JOIN conductor c ON c.id = ru.id_conductor
-        LEFT JOIN empleado emp_aut ON emp_aut.id = ru.id_empleado_autoriza
-        LEFT JOIN empleado emp_rec ON emp_rec.id = ru.id_empleado_recepcion
-        WHERE ru.id = :id
-            AND ru.es_recepcion_ficticia = 0
-            LIMIT 1;
-        ';
+        $rows = self::get_recepciones([], $id);
 
-        $item = DB::selectOne($sql, ['id' => $id]);
-
-        if (! $item) {
-            return null;
-        }
-
-        $item->evidencias = self::normalizar_evidencias($item->evidencias ?? null);
-        $item->log_cambios = self::normalizar_log_cambios($item->log_cambios ?? null);
-
-        $guiasUnidad = self::get_guias_por_recepcion([$id])[$id] ?? [];
-        $guiasEntrada = array_values(array_filter(
-            $guiasUnidad,
-            static fn (array $g): bool => ($g['momento'] ?? 'Entrada') === 'Entrada'
-        ));
-        $guiasSalida = array_values(array_filter(
-            $guiasUnidad,
-            static fn (array $g): bool => ($g['momento'] ?? '') === 'Salida'
-        ));
-
-        self::hidratar_contrato_guias(
-            $item,
-            self::get_proveedores_recepcion($id),
-            self::get_clientes_recepcion($id),
-            $guiasEntrada,
-            $guiasSalida
-        );
-        $item->campos_bloqueados = CamposBloqueadosHelper::normalizar($item->campos_bloqueados ?? null);
-
-        return (array) $item;
+        return isset($rows[0]) ? (array) $rows[0] : null;
     }
 
     /**
@@ -712,6 +674,12 @@ class RecepcionUnidadesData
         }
 
         $query = DB::table('guia as g')
+            ->leftJoin('punto_guia as po', 'po.id', '=', 'g.id_punto_origen')
+            ->leftJoin('punto_guia as pd', 'pd.id', '=', 'g.id_punto_destino')
+            ->leftJoin('empresa as e', 'e.id', '=', 'g.id_empresa_emisora')
+            ->leftJoin('cliente as cl', 'cl.id', '=', 'g.id_cliente_emisor')
+            ->leftJoin('proveedor as p', 'p.id', '=', 'g.id_proveedor_emisor')
+            ->leftJoin('concesion as con', 'con.id', '=', 'g.id_concesion')
             ->whereIn('g.id_recepcion_unidad', $ids)
             ->where('g.estado', EstadoBase::Activo->value)
             ->orderBy('g.id_recepcion_unidad')
@@ -725,18 +693,31 @@ class RecepcionUnidadesData
             'g.id',
             'g.id_recepcion_unidad',
             'g.id_empleado_registro',
+            'g.id_punto_origen',
+            'po.direccion as punto_origen_direccion',
+            'g.id_punto_destino',
+            'pd.direccion as punto_destino_direccion',
             'g.momento',
             'g.emisor',
             'g.id_empresa_emisora',
+            'e.razon_social as empresa_emisora_razon_social',
             'g.id_cliente_emisor',
+            'cl.razon_social as cliente_emisor_razon_social',
             'g.id_proveedor_emisor',
+            'p.razon_social as proveedor_emisor_razon_social',
+            'g.id_concesion',
+            'con.nombre as concesion_nombre',
+            'con.codigo_reinfo as concesion_codigo_reinfo',
             'g.guia_remitente',
             'g.guia_transportista',
             'g.sin_guia_transportista',
             'g.con_no_conformidad',
             'g.peso_guia_remision',
             'g.peso_vehicular_total',
+            'g.motivo_traslado',
+            'g.fecha_inicio_traslado',
             'g.fecha_emision',
+            'g.fecha_en_planta',
             'g.documentos',
             'g.created_at',
             'g.estado',
@@ -751,13 +732,24 @@ class RecepcionUnidadesData
 
             $porRecepcion[(int) $row->id_recepcion_unidad][] = [
                 'id' => (int) $row->id,
+                'id_empleado_registro' => $row->id_empleado_registro !== null ? (int) $row->id_empleado_registro : null,
                 'id_recepcion_unidad' => (int) $row->id_recepcion_unidad,
+                'id_punto_origen' => $row->id_punto_origen !== null ? (int) $row->id_punto_origen : null,
+                'punto_origen_direccion' => $row->punto_origen_direccion !== null ? (string) $row->punto_origen_direccion : null,
+                'id_punto_destino' => $row->id_punto_destino !== null ? (int) $row->id_punto_destino : null,
+                'punto_destino_direccion' => $row->punto_destino_direccion !== null ? (string) $row->punto_destino_direccion : null,
                 'momento' => (string) ($row->momento ?? 'Entrada'),
                 'emisor' => $emisor,
                 'id_empresa_emisora' => $row->id_empresa_emisora !== null ? (int) $row->id_empresa_emisora : null,
+                'empresa_emisora_razon_social' => $row->empresa_emisora_razon_social !== null ? (string) $row->empresa_emisora_razon_social : null,
                 'id_cliente_emisor' => $idCliente,
+                'cliente_emisor_razon_social' => $row->cliente_emisor_razon_social !== null ? (string) $row->cliente_emisor_razon_social : null,
                 'id_proveedor_emisor' => $idProveedor > 0 ? $idProveedor : null,
+                'proveedor_emisor_razon_social' => $row->proveedor_emisor_razon_social !== null ? (string) $row->proveedor_emisor_razon_social : null,
                 'id_proveedor' => $idProveedor,
+                'id_concesion' => $row->id_concesion !== null ? (int) $row->id_concesion : null,
+                'concesion_nombre' => $row->concesion_nombre !== null ? (string) $row->concesion_nombre : null,
+                'concesion_codigo_reinfo' => $row->concesion_codigo_reinfo !== null ? (string) $row->concesion_codigo_reinfo : null,
                 'guia_remitente' => $row->guia_remitente !== null ? (string) $row->guia_remitente : '',
                 'guia_transportista' => $row->guia_transportista !== null ? (string) $row->guia_transportista : '',
                 'guia_remitente_archivo' => self::normalizar_archivo_guia($docs['guia_remitente'] ?? null),
@@ -767,7 +759,10 @@ class RecepcionUnidadesData
                 'con_no_conformidad' => (bool) ($row->con_no_conformidad ?? false),
                 'peso_guia_remision' => $row->peso_guia_remision !== null ? (float) $row->peso_guia_remision : 0.0,
                 'peso_vehicular_total' => $row->peso_vehicular_total !== null ? (float) $row->peso_vehicular_total : 0.0,
+                'motivo_traslado' => $row->motivo_traslado !== null ? (string) $row->motivo_traslado : null,
+                'fecha_inicio_traslado' => $row->fecha_inicio_traslado,
                 'fecha_emision' => $row->fecha_emision,
+                'fecha_en_planta' => $row->fecha_en_planta,
                 'created_at' => $row->created_at,
                 'es_interno' => $emisor === 'Empresa',
                 'estado' => (string) ($row->estado ?? EstadoBase::Activo->value),

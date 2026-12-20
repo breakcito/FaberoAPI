@@ -40,6 +40,7 @@ class GuiasPrimerTramoData
             g.id_concesion,
             c.nombre AS concesion_nombre,
             ru.id_sucursal,
+            ru.tipo_ingreso AS recepcion_tipo_ingreso,
             suc.nombre AS sucursal_nombre,
             ru.id_conductor,
             NULLIF(TRIM(CONCAT_WS(" ", cd.nombre, cd.apellido)), "") AS conductor_nombre,
@@ -228,10 +229,13 @@ class GuiasPrimerTramoData
             COALESCE(lg.peso_neto, plm.peso_neto, lm.peso_neto) AS peso_neto,
             COALESCE(plm.peso_inicial, lm.peso_inicial) AS balanza_peso_inicial,
             COALESCE(plm.peso_final, lm.peso_final) AS balanza_peso_final,
-            COALESCE(plm.peso_neto, lm.peso_neto) AS balanza_peso_neto
+            COALESCE(plm.peso_neto, lm.peso_neto) AS balanza_peso_neto,
+            COALESCE(plm.id_ticket_balanza, lm.id_ticket_balanza) AS id_ticket_balanza,
+            tb.correlativo AS ticket_correlativo
         FROM lote_guia lg
         LEFT JOIN lote_mineral lm ON lm.id = lg.id_lote_mineral
         LEFT JOIN particion_lote_mineral plm ON plm.id = lg.id_particion_lote_mineral
+        LEFT JOIN ticket_balanza tb ON tb.id = COALESCE(plm.id_ticket_balanza, lm.id_ticket_balanza)
         WHERE lg.id_guia = :id_guia
         ORDER BY lg.id ASC
         ';
@@ -241,6 +245,9 @@ class GuiasPrimerTramoData
         foreach ($rows as $row) {
             $row->id_guia = (int) $row->id_guia;
             $row->id_guia_primer_tramo = (int) $row->id_guia_primer_tramo;
+            $row->id_lote_mineral = $row->id_lote_mineral !== null ? (int) $row->id_lote_mineral : null;
+            $row->id_particion_lote_mineral = $row->id_particion_lote_mineral !== null ? (int) $row->id_particion_lote_mineral : null;
+            $row->id_ticket_balanza = $row->id_ticket_balanza !== null ? (int) $row->id_ticket_balanza : null;
             $row->peso_inicial = $row->peso_inicial !== null ? (float) $row->peso_inicial : null;
             $row->peso_final = $row->peso_final !== null ? (float) $row->peso_final : null;
             $row->peso_neto = $row->peso_neto !== null ? (float) $row->peso_neto : null;
