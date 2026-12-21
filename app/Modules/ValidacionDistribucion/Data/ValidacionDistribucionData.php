@@ -34,6 +34,37 @@ class ValidacionDistribucionData
     }
 
     /**
+     * Subconsulta 1:1 a la guía de Entrada por unidad + proveedor (fallback sin emisor).
+     */
+    private static function join_guia_entrada_lote(
+        string $ruExpr,
+        string $provExpr,
+        string $guiaAlias = 'ge',
+    ): string {
+        return "
+        LEFT JOIN guia {$guiaAlias} ON {$guiaAlias}.id = (
+            SELECT g2.id
+            FROM guia g2
+            WHERE g2.id_recepcion_unidad = {$ruExpr}
+              AND g2.momento = 'Entrada'
+              AND (g2.estado IS NULL OR g2.estado != 'Eliminado')
+              AND (
+                  {$provExpr} IS NULL
+                  OR g2.id_proveedor_emisor = {$provExpr}
+                  OR g2.id_proveedor_emisor IS NULL
+              )
+            ORDER BY
+                CASE
+                    WHEN {$provExpr} IS NOT NULL AND g2.id_proveedor_emisor = {$provExpr} THEN 0
+                    ELSE 1
+                END,
+                g2.id ASC
+            LIMIT 1
+        )
+        ";
+    }
+
+    /**
      * Subconsulta 1:1 para obtener la primera guía activa enlazada al lote o partición.
      */
     private static function join_guia_lote(string $aliasLote, string $aliasSalida = 'gui'): string
@@ -149,11 +180,11 @@ class ValidacionDistribucionData
                 ) AS tiene_valorizacion_viva,
                 lm.id_proveedor_minero,
                 prov.razon_social AS proveedor_razon_social,
-                lm.id_punto_origen,
+                ge.id_punto_origen,
                 po.direccion AS punto_origen_direccion,
                 lm.tipo_producto,
                 lm.tipo_mineral,
-                lm.numero_contacto,
+                ge.numero_contacto,
                 lm.observaciones,
                 lm.fecha_muestreo,
                 lm.id_ticket_balanza,
@@ -179,7 +210,8 @@ class ValidacionDistribucionData
             LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
             LEFT JOIN conductor cond      ON cond.id = ru.id_conductor
             LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
-            LEFT JOIN punto_guia po       ON po.id = lm.id_punto_origen
+            '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', 'lm.id_proveedor_minero', 'ge').'
+            LEFT JOIN punto_guia po       ON po.id = ge.id_punto_origen
             LEFT JOIN ticket_balanza tb   ON tb.id = lm.id_ticket_balanza
             WHERE (lm.estado IS NULL OR lm.estado != "Eliminado")
               AND lm.peso_neto > 0
@@ -261,11 +293,11 @@ class ValidacionDistribucionData
                 ) AS tiene_valorizacion_viva,
                 lm.id_proveedor_minero,
                 prov.razon_social AS proveedor_razon_social,
-                lm.id_punto_origen,
+                ge.id_punto_origen,
                 po.direccion AS punto_origen_direccion,
                 lm.tipo_producto,
                 lm.tipo_mineral,
-                lm.numero_contacto,
+                ge.numero_contacto,
                 lm.observaciones,
                 lm.fecha_muestreo,
                 lm.id_ticket_balanza,
@@ -291,7 +323,8 @@ class ValidacionDistribucionData
             LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
             LEFT JOIN conductor cond      ON cond.id = ru.id_conductor
             LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
-            LEFT JOIN punto_guia po       ON po.id = lm.id_punto_origen
+            '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', 'lm.id_proveedor_minero', 'ge').'
+            LEFT JOIN punto_guia po       ON po.id = ge.id_punto_origen
             LEFT JOIN ticket_balanza tb   ON tb.id = lm.id_ticket_balanza
             WHERE lm.id = :id_lote
               AND (lm.estado IS NULL OR lm.estado != "Eliminado")
@@ -916,7 +949,7 @@ class ValidacionDistribucionData
                     WHERE vcd.id_lote_mineral = lm.id
                       AND vc.estado IN (:vc_propuesta, :vc_aprobado)
                 ) AS lote_tiene_valorizacion_viva,
-                lm.id_punto_origen,
+                ge.id_punto_origen,
                 po.direccion AS punto_origen_direccion,
                 lm.fecha_muestreo,
                 ru.id_vehiculo,
@@ -937,7 +970,8 @@ class ValidacionDistribucionData
             LEFT JOIN recepcion_unidad ru ON ru.id = plm.id_recepcion_unidad
             ".self::join_proveedor_principal('ru').'
             LEFT JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
-            LEFT JOIN punto_guia po ON po.id = lm.id_punto_origen
+            '.self::join_guia_entrada_lote('COALESCE(plm.id_recepcion_unidad, lm.id_recepcion_unidad)', 'lm.id_proveedor_minero', 'ge').'
+            LEFT JOIN punto_guia po ON po.id = ge.id_punto_origen
             LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
             LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
             WHERE plm.id = :id
@@ -1040,7 +1074,7 @@ class ValidacionDistribucionData
                     WHERE vcd.id_lote_mineral = lm.id
                       AND vc.estado IN (:vc_propuesta, :vc_aprobado)
                 ) AS lote_tiene_valorizacion_viva,
-                lm.id_punto_origen,
+                ge.id_punto_origen,
                 po.direccion AS punto_origen_direccion,
                 lm.fecha_muestreo,
                 ru.id_vehiculo,
@@ -1066,7 +1100,8 @@ class ValidacionDistribucionData
             LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
             LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
             LEFT JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
-            LEFT JOIN punto_guia po ON po.id = lm.id_punto_origen
+            '.self::join_guia_entrada_lote('COALESCE(plm.id_recepcion_unidad, lm.id_recepcion_unidad)', 'lm.id_proveedor_minero', 'ge').'
+            LEFT JOIN punto_guia po ON po.id = ge.id_punto_origen
             LEFT JOIN recepcion_unidad ru_padre ON ru_padre.id = lm.id_recepcion_unidad
             '.self::join_proveedor_principal('ru_padre', 'prp_padre').'
             LEFT JOIN proveedor prov ON prov.id = COALESCE(lm.id_proveedor_minero, prp.id_proveedor_minero, prp_padre.id_proveedor_minero)
@@ -1224,7 +1259,7 @@ class ValidacionDistribucionData
         LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
         LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
         LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
-        LEFT JOIN punto_guia po ON po.id = lot.id_punto_origen
+        LEFT JOIN punto_guia po ON po.id = COALESCE(gui_p.id_punto_origen, gui.id_punto_origen)
         LEFT JOIN empleado eml ON eml.id = rec.id_empleado_recepcion
         LEFT JOIN cargo cr ON cr.id = eml.id_cargo
         WHERE plm.id = :id_particion
@@ -1503,7 +1538,7 @@ class ValidacionDistribucionData
         LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
         LEFT JOIN provincia    prv_cori ON prv_cori.id = cns_origen.id_provincia
         LEFT JOIN distrito     dis_cori ON dis_cori.id = cns_origen.id_distrito
-        LEFT JOIN punto_guia po ON po.id = lot.id_punto_origen
+        LEFT JOIN punto_guia po ON po.id = gui.id_punto_origen
         LEFT JOIN empleado eml ON eml.id = rec.id_empleado_recepcion
         LEFT JOIN cargo cr ON cr.id = eml.id_cargo
         LEFT JOIN (

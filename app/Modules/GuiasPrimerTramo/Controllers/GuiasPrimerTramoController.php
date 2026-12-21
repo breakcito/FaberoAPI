@@ -202,7 +202,6 @@ class GuiasPrimerTramoController extends Controller
             'id_vehiculo' => 'nullable|integer|exists:vehiculo,id',
             'id_empresa_transporte' => 'nullable|integer|exists:empresa_transporte,id',
             'id_vehiculo_carreta' => 'nullable|integer|exists:vehiculo,id',
-            'id_empresa_transporte_carreta' => 'nullable|integer|exists:empresa_transporte,id',
             'motivo_traslado' => 'required|string|max:100',
             'fecha_inicio_traslado' => 'nullable|date',
             'fecha_emision' => 'nullable|date',

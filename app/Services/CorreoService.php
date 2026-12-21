@@ -17,6 +17,23 @@ use Throwable;
 class CorreoService
 {
     /**
+     * Impide simular envíos exitosos cuando MAIL_MAILER está en `log` o `array`.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function validar_mailer_activo(): ?array
+    {
+        $mailer = strtolower((string) config('mail.default', 'log'));
+        if (in_array($mailer, ['log', 'array'], true)) {
+            return ApiResponse::error(
+                "El envío de correos por SMTP no está configurado (MAIL_MAILER={$mailer}). Configure las variables MAIL_* en FaberoAPI/.env y ejecute php artisan config:clear."
+            );
+        }
+
+        return null;
+    }
+
+    /**
      * Envía una guía firmada y sus documentos adjuntos.
      *
      * @param  array<string, mixed>  $datosGuia
@@ -30,6 +47,11 @@ class CorreoService
     ): array {
         if (! filter_var($destinatario, FILTER_VALIDATE_EMAIL)) {
             return ApiResponse::error('El correo destinatario no es válido.');
+        }
+
+        $errorMailer = self::validar_mailer_activo();
+        if ($errorMailer !== null) {
+            return $errorMailer;
         }
 
         $archivosResueltos = [];
@@ -76,6 +98,11 @@ class CorreoService
     ): array {
         if (! filter_var($destinatario, FILTER_VALIDATE_EMAIL)) {
             return ApiResponse::error('El correo destinatario no es válido.');
+        }
+
+        $errorMailer = self::validar_mailer_activo();
+        if ($errorMailer !== null) {
+            return $errorMailer;
         }
 
         try {

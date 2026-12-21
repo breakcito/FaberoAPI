@@ -19,7 +19,4 @@ return [
     /** Código de balanza (`interfaces_pesosbalanzas.cod_balanza`). */
     'cod_balanza' => (int) env('BALANZA_COD', 1),
 
-    /** Frecuencia de lectura del peso desde el frontend (milisegundos). */
-    'intervalo_ms' => (int) env('BALANZA_INTERVALO_MS', 100),
-
 ];

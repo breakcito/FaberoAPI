@@ -15,10 +15,12 @@ class InterfacesPesosBalanzasService
      */
     public static function get_peso(int $codBalanza): array
     {
+        $lectura = InterfacesPesosBalanzasData::get_lectura($codBalanza);
+
         return ApiResponse::success([
             'cod_balanza' => $codBalanza,
-            'peso' => InterfacesPesosBalanzasData::get_peso($codBalanza),
-            'descripcion' => InterfacesPesosBalanzasData::get_descripcion($codBalanza),
+            'peso' => $lectura['peso'],
+            'descripcion' => $lectura['descripcion'],
         ], 'Peso de la balanza obtenido correctamente.');
     }
 

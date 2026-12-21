@@ -52,8 +52,6 @@ class GuiasPrimerTramoData
             et.razon_social AS empresa_transporte_razon_social,
             ru.id_vehiculo_carreta,
             vc.placa AS vehiculo_carreta_placa,
-            vc.id_empresa_transporte AS id_empresa_transporte_carreta,
-            etc.razon_social AS empresa_transporte_carreta_razon_social,
             g.motivo_traslado,
             g.fecha_inicio_traslado,
             g.fecha_emision,
@@ -65,6 +63,8 @@ class GuiasPrimerTramoData
             g.con_no_conformidad,
             g.peso_guia_remision,
             g.peso_vehicular_total,
+            g.correo_enviado,
+            g.fecha_hora_correo_enviado,
             g.estado,
             g.created_at
         FROM guia g
@@ -78,7 +78,6 @@ class GuiasPrimerTramoData
         LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
         LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
-        LEFT JOIN empresa_transporte etc ON etc.id = vc.id_empresa_transporte
         LEFT JOIN punto_guia po ON po.id = g.id_punto_origen
         LEFT JOIN punto_guia pd ON pd.id = g.id_punto_destino
         ';
@@ -95,6 +94,10 @@ class GuiasPrimerTramoData
         $row->con_no_conformidad = (bool) ($row->con_no_conformidad ?? false);
         $row->peso_guia_remision = $row->peso_guia_remision !== null ? (float) $row->peso_guia_remision : 0.0;
         $row->peso_vehicular_total = $row->peso_vehicular_total !== null ? (float) $row->peso_vehicular_total : 0.0;
+        $row->correo_enviado = (bool) ($row->correo_enviado ?? false);
+        $row->fecha_hora_correo_enviado = $row->fecha_hora_correo_enviado !== null
+            ? (string) $row->fecha_hora_correo_enviado
+            : null;
         $row->id_recepcion_unidad = $row->id_recepcion_unidad !== null ? (int) $row->id_recepcion_unidad : null;
         $row->id_empleado_registro = $row->id_empleado_registro !== null ? (int) $row->id_empleado_registro : null;
         $row->id_punto_origen = $row->id_punto_origen !== null ? (int) $row->id_punto_origen : null;
@@ -109,8 +112,20 @@ class GuiasPrimerTramoData
         $row->id_vehiculo = $row->id_vehiculo !== null ? (int) $row->id_vehiculo : null;
         $row->id_empresa_transporte = $row->id_empresa_transporte !== null ? (int) $row->id_empresa_transporte : null;
         $row->id_vehiculo_carreta = $row->id_vehiculo_carreta !== null ? (int) $row->id_vehiculo_carreta : null;
-        $row->id_empresa_transporte_carreta = $row->id_empresa_transporte_carreta !== null ? (int) $row->id_empresa_transporte_carreta : null;
         $row->lotes = self::get_lotes_guia((int) $row->id);
+    }
+
+    /**
+     * Marca una guía como enviada por correo y registra la fecha/hora del último envío.
+     */
+    public static function marcar_correo_enviado(int $id): void
+    {
+        DB::table('guia')
+            ->where('id', $id)
+            ->update([
+                'correo_enviado' => 1,
+                'fecha_hora_correo_enviado' => now()->toDateTimeString(),
+            ]);
     }
 
     /**

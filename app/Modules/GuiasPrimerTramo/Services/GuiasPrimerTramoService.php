@@ -762,8 +762,12 @@ class GuiasPrimerTramoService
         }
 
         $res = CorreoService::enviar_guia_firmada($correo, $datosGuia, $adjuntos);
-        if (($res['success'] ?? false) === true && is_array($res['data'] ?? null)) {
-            $res['data']['guia'] = $guia;
+        if (($res['success'] ?? false) === true) {
+            GuiasPrimerTramoData::marcar_correo_enviado($id);
+            $guia = GuiasPrimerTramoData::get_guia_by_id($id) ?? $guia;
+            if (is_array($res['data'] ?? null)) {
+                $res['data']['guia'] = $guia;
+            }
         }
 
         return $res;

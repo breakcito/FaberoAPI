@@ -16,7 +16,6 @@ class LoteMineral extends Model
         'id_proveedor_minero',
         //
         'id_ticket_balanza',
-        'id_punto_origen', // del cliente o del proveedor
         //
         'id_empresa', // la misma empresa siempre, la del id 1, es la empresa de fabero
         //
@@ -28,7 +27,6 @@ class LoteMineral extends Model
         'numero_correlativo', // 3
         'con_codigo_temporal', // es temporal mientras el area de muestreo no lo confirme/acomode
         //
-        'numero_contacto',
         'observaciones',
         'evidencias',
         //

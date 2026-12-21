@@ -20,6 +20,8 @@ class RecepcionMineralController extends Controller
         $filters = [
             'id_sucursal' => $request->query('id_sucursal'),
             'estado_pesaje' => $request->query('estado_pesaje'),
+            'fecha_inicio' => $request->query('fecha_inicio'),
+            'fecha_fin' => $request->query('fecha_fin'),
         ];
 
         return response()->json(RecepcionMineralService::get_recepciones_mineral($filters));
@@ -228,7 +230,10 @@ class RecepcionMineralController extends Controller
      */
     public function cerrar_proceso(Request $request, int $id): JsonResponse
     {
-        return response()->json(RecepcionMineralService::cerrar_proceso($id));
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser && ! empty($authUser->id_empleado) ? (int) $authUser->id_empleado : null;
+
+        return response()->json(RecepcionMineralService::cerrar_proceso($id, $idEmpleado));
     }
 
     /**

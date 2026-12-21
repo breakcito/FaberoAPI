@@ -32,11 +32,9 @@ class ProveedoresService
         ?string $direccion,
         ?string $telefono,
         ?string $correo,
-        array $cuentas = [],
-        ?string $origenGuias = null,
-        ?string $destinoGuias = null
+        array $cuentas = []
     ): array {
-        return DB::transaction(function () use ($tipoEntidad, $dni, $ruc, $razonSocial, $direccion, $telefono, $correo, $cuentas, $origenGuias, $destinoGuias) {
+        return DB::transaction(function () use ($tipoEntidad, $dni, $ruc, $razonSocial, $direccion, $telefono, $correo, $cuentas) {
             $id = ProveedoresData::crear_proveedor(
                 $tipoEntidad,
                 $dni,
@@ -44,9 +42,7 @@ class ProveedoresService
                 $razonSocial,
                 $direccion,
                 $telefono,
-                $correo,
-                $origenGuias,
-                $destinoGuias
+                $correo
             );
 
             foreach ($cuentas as $cta) {
@@ -74,11 +70,9 @@ class ProveedoresService
         string $razonSocial,
         ?string $direccion,
         ?string $telefono,
-        ?string $correo,
-        ?string $origenGuias = null,
-        ?string $destinoGuias = null
+        ?string $correo
     ): array {
-        ProveedoresData::editar_proveedor($id, $tipoEntidad, $dni, $ruc, $razonSocial, $direccion, $telefono, $correo, $origenGuias, $destinoGuias);
+        ProveedoresData::editar_proveedor($id, $tipoEntidad, $dni, $ruc, $razonSocial, $direccion, $telefono, $correo);
         $updated = ProveedoresData::get_proveedor_by_id($id);
 
         return ApiResponse::success($updated, 'Proveedor editado correctamente');

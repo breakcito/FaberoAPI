@@ -220,6 +220,8 @@ class LotesMineralDisponiblesData
             NULL AS id_particion_lote_mineral,
             lm.id_recepcion_unidad,
             lm.id_recepcion_unidad AS id_recepcion_unidad_padre,
+            lm.id_ticket_balanza,
+            tb.correlativo AS ticket_correlativo,
             lm.id_proveedor_minero,
             lm.correlativo,
             lm.numero_correlativo,
@@ -246,6 +248,7 @@ class LotesMineralDisponiblesData
                   AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo)
             ) AS en_guia
         FROM lote_mineral lm
+        LEFT JOIN ticket_balanza tb ON tb.id = lm.id_ticket_balanza
         INNER JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
         INNER JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
@@ -286,6 +289,8 @@ class LotesMineralDisponiblesData
         foreach (DB::select($sqlLotes, $params) as $row) {
             $row->id_lote_mineral = (int) $row->id_lote_mineral;
             $row->id_particion_lote_mineral = null;
+            $row->id_ticket_balanza = $row->id_ticket_balanza !== null ? (int) $row->id_ticket_balanza : null;
+            $row->ticket_correlativo = $row->ticket_correlativo !== null ? (string) $row->ticket_correlativo : null;
             $row->peso_inicial = $row->peso_inicial !== null ? (float) $row->peso_inicial : null;
             $row->peso_final = $row->peso_final !== null ? (float) $row->peso_final : null;
             $row->peso_neto = $row->peso_neto !== null ? (float) $row->peso_neto : null;
@@ -320,6 +325,8 @@ class LotesMineralDisponiblesData
             -- NULL (la unidad original quedó en su partición A), por eso se
             -- resuelve con la misma regla que el resto del backend.
             unp.id_unidad_resuelta AS id_recepcion_unidad_padre,
+            plm.id_ticket_balanza,
+            tb.correlativo AS ticket_correlativo,
             lm.id_proveedor_minero,
             plm.correlativo,
             lm.numero_correlativo,
@@ -345,6 +352,7 @@ class LotesMineralDisponiblesData
                   AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo)
             ) AS en_guia
         FROM particion_lote_mineral plm
+        LEFT JOIN ticket_balanza tb ON tb.id = plm.id_ticket_balanza
         INNER JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
         '.self::join_unidad_particion_resuelta('plm', 'unp').'
         -- `ru` es la UNIDAD RESUELTA de la partición: de ella salen el
@@ -400,6 +408,8 @@ class LotesMineralDisponiblesData
         foreach (DB::select($sqlParticiones, $params2) as $row) {
             $row->id_lote_mineral = (int) $row->id_lote_mineral;
             $row->id_particion_lote_mineral = (int) $row->id_particion_lote_mineral;
+            $row->id_ticket_balanza = $row->id_ticket_balanza !== null ? (int) $row->id_ticket_balanza : null;
+            $row->ticket_correlativo = $row->ticket_correlativo !== null ? (string) $row->ticket_correlativo : null;
             $row->peso_inicial = $row->peso_inicial !== null ? (float) $row->peso_inicial : null;
             $row->peso_final = $row->peso_final !== null ? (float) $row->peso_final : null;
             $row->peso_neto = $row->peso_neto !== null ? (float) $row->peso_neto : null;

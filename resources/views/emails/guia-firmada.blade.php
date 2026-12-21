@@ -6,7 +6,7 @@
 </head>
 <body style="font-family: Arial, sans-serif; color: #1f2937; line-height: 1.5; margin: 0; padding: 20px; background-color: #f9fafb;">
     <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 24px;">
-        <h2 style="margin-top: 0; color: #312e81;">Guía de Remisión — Fabero</h2>
+        <h2 style="margin-top: 0; color: #312e81;">Guías — Fabero</h2>
         <p>Estimado(a),</p>
         <p>Se adjunta la documentación correspondiente a la guía registrada en el sistema:</p>
         <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">

@@ -72,7 +72,7 @@ class MuestreoData
             lm.particionado_desde_balanza,
             lm.id_recepcion_unidad,
             lm.id_proveedor_minero,
-            lm.id_punto_origen,
+            ge.id_punto_origen,
             lm.fecha_muestreo,
             lm.created_at,
             ru.estado_pesaje AS unidad_estado_pesaje,
@@ -85,7 +85,26 @@ class MuestreoData
         LEFT JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
         LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
-        LEFT JOIN punto_guia pg ON pg.id = lm.id_punto_origen
+        LEFT JOIN guia ge ON ge.id = (
+            SELECT g2.id
+            FROM guia g2
+            WHERE g2.id_recepcion_unidad = lm.id_recepcion_unidad
+              AND g2.momento = 'Entrada'
+              AND (g2.estado IS NULL OR g2.estado != 'Eliminado')
+              AND (
+                  lm.id_proveedor_minero IS NULL
+                  OR g2.id_proveedor_emisor = lm.id_proveedor_minero
+                  OR g2.id_proveedor_emisor IS NULL
+              )
+            ORDER BY
+                CASE
+                    WHEN lm.id_proveedor_minero IS NOT NULL AND g2.id_proveedor_emisor = lm.id_proveedor_minero THEN 0
+                    ELSE 1
+                END,
+                g2.id ASC
+            LIMIT 1
+        )
+        LEFT JOIN punto_guia pg ON pg.id = ge.id_punto_origen
         WHERE lm.estado = :estado
           AND (lm.con_codigo_temporal = 1 OR lm.muestreo_confirmado = 0)
         ".$filtroFechas.' ORDER BY lm.created_at DESC';

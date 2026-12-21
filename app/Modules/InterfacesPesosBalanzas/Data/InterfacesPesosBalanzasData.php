@@ -17,33 +17,46 @@ use Illuminate\Support\Facades\DB;
 class InterfacesPesosBalanzasData
 {
     /**
-     * Peso publicado por una balanza.
+     * Lee el peso y la descripción de una balanza en una sola consulta.
      *
-     * La columna es varchar: se normaliza a número. El centinela `-1` (o
-     * cualquier valor no numérico) se devuelve como `null`, es decir "no hay
-     * peso que registrar".
+     * La columna `peso` es varchar: si es null, vacía, no numérica o negativa
+     * (centinela `-1`), se devuelve `null` ("sin lectura pendiente").
+     *
+     * @return array{peso: float|null, descripcion: string|null}
+     */
+    public static function get_lectura(int $codBalanza): array
+    {
+        $row = DB::table('interfaces_pesosbalanzas')
+            ->where('cod_balanza', $codBalanza)
+            ->first(['peso', 'descripcion']);
+
+        if (! $row) {
+            return ['peso' => null, 'descripcion' => null];
+        }
+
+        $peso = null;
+        if ($row->peso !== null) {
+            $texto = trim((string) $row->peso);
+            if ($texto !== '' && is_numeric($texto)) {
+                $numero = (float) $texto;
+                if ($numero >= 0) {
+                    $peso = $numero;
+                }
+            }
+        }
+
+        return [
+            'peso' => $peso,
+            'descripcion' => $row->descripcion !== null ? (string) $row->descripcion : null,
+        ];
+    }
+
+    /**
+     * Peso publicado por una balanza (`null` si no hay lectura pendiente).
      */
     public static function get_peso(int $codBalanza): ?float
     {
-        $valor = DB::table('interfaces_pesosbalanzas')
-            ->where('cod_balanza', $codBalanza)
-            ->value('peso');
-
-        if ($valor === null) {
-            return 0;
-        }
-
-        $texto = trim((string) $valor);
-        if ($texto === '' || ! is_numeric($texto)) {
-            return 0;
-        }
-
-        $peso = (float) $texto;
-        if ($peso < 0) {
-            return $peso;
-        }
-
-        return $peso;
+        return self::get_lectura($codBalanza)['peso'];
     }
 
     /**
@@ -51,11 +64,7 @@ class InterfacesPesosBalanzasData
      */
     public static function get_descripcion(int $codBalanza): ?string
     {
-        $descripcion = DB::table('interfaces_pesosbalanzas')
-            ->where('cod_balanza', $codBalanza)
-            ->value('descripcion');
-
-        return $descripcion !== null ? (string) $descripcion : null;
+        return self::get_lectura($codBalanza)['descripcion'];
     }
 
     /**

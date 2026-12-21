@@ -31,6 +31,9 @@ class Guia extends Model
         'con_no_conformidad', // bool - si el peso de la guia de remision con el vehicular total son diferentes. Si es asi se puede subir el archivo de nota de no conformidad
         //
         'motivo_traslado', // Venta sujeta a confirmación” | Traslado entre establecimientos de la misma empresa
+        'numero_contacto',
+        'correo_enviado', // bool
+        'fecha_hora_correo_enviado',
         'fecha_inicio_traslado', // date
         'fecha_emision', // date
         'fecha_en_planta', // date

@@ -4,6 +4,7 @@ namespace App\Modules\ValidacionDistribucion\Services;
 
 use App\Models\ParticionLoteMineral;
 use App\Models\RecepcionUnidad;
+use App\Modules\RecepcionMineral\Data\RecepcionMineralData;
 use App\Modules\ValidacionDistribucion\Data\ValidacionDistribucionData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\Periodo;
@@ -122,10 +123,8 @@ class ValidacionDistribucionService
 
                 $camposLote = [
                     'id_proveedor_minero' => ['label' => 'Proveedor minero', 'type' => 'int'],
-                    'id_punto_origen' => ['label' => 'Punto de origen', 'type' => 'int'],
                     'tipo_producto' => ['label' => 'Tipo de producto', 'type' => 'string'],
                     'tipo_mineral' => ['label' => 'Tipo de mineral', 'type' => 'string'],
-                    'numero_contacto' => ['label' => 'Número de contacto', 'type' => 'string'],
                     'observaciones' => ['label' => 'Observaciones', 'type' => 'string'],
                     'fecha_muestreo' => ['label' => 'Fecha de muestreo', 'type' => 'date'],
                     'fecha_hora_peso_inicial' => ['label' => 'Fecha/hora peso inicial', 'type' => 'datetime'],
@@ -152,6 +151,31 @@ class ValidacionDistribucionService
 
                 if (! empty($updateLote)) {
                     ValidacionDistribucionData::update_lote_fields($idLote, $updateLote);
+                }
+
+                $idPuntoUpd = array_key_exists('id_punto_origen', $data) && ! empty($data['id_punto_origen'])
+                    ? (int) $data['id_punto_origen']
+                    : null;
+                $numContactoUpd = array_key_exists('numero_contacto', $data) && trim((string) $data['numero_contacto']) !== ''
+                    ? trim((string) $data['numero_contacto'])
+                    : null;
+                if (($idPuntoUpd !== null || $numContactoUpd !== null) && $lote->id_recepcion_unidad !== null) {
+                    $idProveedorEfectivo = array_key_exists('id_proveedor_minero', $updateLote)
+                        ? $updateLote['id_proveedor_minero']
+                        : ($lote->id_proveedor_minero !== null ? (int) $lote->id_proveedor_minero : null);
+
+                    RecepcionMineralData::upsert_guia_entrada_progresiva([
+                        'id_recepcion_unidad' => (int) $lote->id_recepcion_unidad,
+                        'id_empleado_registro' => $idEmpleado,
+                        'emisor' => 'Proveedor',
+                        'id_proveedor_emisor' => $idProveedorEfectivo !== null ? (int) $idProveedorEfectivo : null,
+                        'id_cliente_emisor' => null,
+                        'id_punto_origen' => $idPuntoUpd,
+                        'numero_contacto' => $numContactoUpd,
+                        'guia_remitente' => null,
+                        'guia_transportista' => null,
+                        'id_lote_mineral' => $idLote,
+                    ]);
                 }
 
                 if (
