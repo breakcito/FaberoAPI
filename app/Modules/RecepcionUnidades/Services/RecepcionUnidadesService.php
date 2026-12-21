@@ -201,10 +201,35 @@ class RecepcionUnidadesService
      */
     public static function crear_recepcion(array $data, array $archivos, ?array $visitaData = null): array
     {
-        // En vigilancia nunca se fija `tipo_ingreso`.
-        $data['tipo_ingreso'] = null;
-
         $data = self::resolver_contrato_guias($data);
+
+        $tiposValidos = ['Recepción de Mineral', 'Despacho de Mineral', 'Otros Servicios'];
+        $tipoIngreso = isset($data['tipo_ingreso']) ? trim((string) $data['tipo_ingreso']) : '';
+        if (! in_array($tipoIngreso, $tiposValidos, true)) {
+            $tipoIngreso = '';
+            $hayGuiaProveedor = false;
+            $hayGuiaCliente = false;
+            $hayGuiaEmpresa = false;
+            foreach ($data['guias'] as $guia) {
+                $emisor = (string) ($guia['emisor'] ?? '');
+                if ($emisor === 'Proveedor' || (int) ($guia['id_proveedor_emisor'] ?? $guia['id_proveedor'] ?? 0) > 0) {
+                    $hayGuiaProveedor = true;
+                } elseif ($emisor === 'Cliente' || (int) ($guia['id_cliente_emisor'] ?? 0) > 0) {
+                    $hayGuiaCliente = true;
+                } elseif ($emisor === 'Empresa') {
+                    $hayGuiaEmpresa = true;
+                }
+            }
+
+            if (! empty($data['proveedores']) || $hayGuiaProveedor) {
+                $tipoIngreso = 'Recepción de Mineral';
+            } elseif (! empty($data['clientes']) || $hayGuiaCliente) {
+                $tipoIngreso = 'Otros Servicios';
+            } elseif ($hayGuiaEmpresa) {
+                $tipoIngreso = 'Despacho de Mineral';
+            }
+        }
+        $data['tipo_ingreso'] = $tipoIngreso !== '' ? $tipoIngreso : null;
 
         // Validar estructura y entidades de guías antes de guardar archivos / BD.
         $guiasConDatos = array_values(array_filter(

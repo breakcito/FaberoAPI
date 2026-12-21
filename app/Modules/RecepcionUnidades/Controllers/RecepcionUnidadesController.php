@@ -197,7 +197,7 @@ class RecepcionUnidadesController extends Controller
 
     /**
      * Registrar un nuevo ingreso/recepción directa desde vigilancia.
-     * `tipo_ingreso` queda SIEMPRE `null` (se ignora si llega en el request).
+     * Acepta `tipo_ingreso` opcional (derivado de Proveedor/Cliente/Empresa) o lo deja `null` si no se define.
      */
     public function crear_recepcion(Request $request): JsonResponse
     {
@@ -220,6 +220,7 @@ class RecepcionUnidadesController extends Controller
             'proveedores.*' => 'integer|exists:proveedor,id',
             'clientes' => 'nullable|array',
             'clientes.*' => 'integer|exists:cliente,id',
+            'tipo_ingreso' => ['nullable', 'string', Rule::in(['Recepción de Mineral', 'Despacho de Mineral', 'Otros Servicios'])],
             'estado_ingreso' => ['nullable', 'string', Rule::in(array_column(EstadoSalida::cases(), 'value'))],
             'fecha_hora_ingreso' => 'nullable|date',
             'ya_salio' => 'nullable|boolean',
@@ -263,7 +264,7 @@ class RecepcionUnidadesController extends Controller
             'clientes' => $datos['clientes'],
             'guias' => $datos['guias'],
             'guias_archivos' => $request->file('guias_archivos', []),
-            'tipo_ingreso' => null,
+            'tipo_ingreso' => $request->input('tipo_ingreso') ?: null,
             'estado_ingreso' => $request->input('estado_ingreso'),
             'fecha_hora_ingreso' => $request->input('fecha_hora_ingreso'),
             'ya_salio' => $yaSalio,

@@ -1367,7 +1367,7 @@ class RecepcionUnidadesData
             'id_empresa_transporte' => $data['id_empresa_transporte'],
             'id_tipo_vehiculo' => $data['id_tipo_vehiculo'],
             'id_conductor' => $data['id_conductor'],
-            'tipo_ingreso' => null,
+            'tipo_ingreso' => $data['tipo_ingreso'] ?? null,
             'fecha_hora_ingreso' => $fechaHoraIngreso,
             'evidencias' => json_encode($data['evidencias'] ?? []),
             'observacion' => $data['observacion'] ?? null,
