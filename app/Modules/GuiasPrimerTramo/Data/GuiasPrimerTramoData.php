@@ -3,6 +3,7 @@
 namespace App\Modules\GuiasPrimerTramo\Data;
 
 use App\Data\LotesMineralDisponiblesData;
+use App\Data\TicketBalanzaData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -245,12 +246,13 @@ class GuiasPrimerTramoData
             COALESCE(plm.peso_inicial, lm.peso_inicial) AS balanza_peso_inicial,
             COALESCE(plm.peso_final, lm.peso_final) AS balanza_peso_final,
             COALESCE(plm.peso_neto, lm.peso_neto) AS balanza_peso_neto,
-            COALESCE(plm.id_ticket_balanza, lm.id_ticket_balanza) AS id_ticket_balanza,
-            tb.correlativo AS ticket_correlativo
+            COALESCE(tbp.id, tbl.id) AS id_ticket_balanza,
+            COALESCE(tbp.correlativo, tbl.correlativo) AS ticket_correlativo
         FROM lote_guia lg
         LEFT JOIN lote_mineral lm ON lm.id = lg.id_lote_mineral
         LEFT JOIN particion_lote_mineral plm ON plm.id = lg.id_particion_lote_mineral
-        LEFT JOIN ticket_balanza tb ON tb.id = COALESCE(plm.id_ticket_balanza, lm.id_ticket_balanza)
+        '.TicketBalanzaData::join_activo_particion('plm.id', 'tbp').'
+        '.TicketBalanzaData::join_activo_lote('lm.id', 'tbl').'
         WHERE lg.id_guia = :id_guia
         ORDER BY lg.id ASC
         ';

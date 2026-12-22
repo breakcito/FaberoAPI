@@ -67,15 +67,32 @@ class ValidacionDistribucionController
         ));
     }
 
+    public function verificar_disponibilidad_ticket(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
+            'numero_correlativo' => 'required|integer|min:1',
+            'excluir_ticket_id' => 'nullable|integer|min:1',
+        ]);
+
+        return self::jsonResponse(ValidacionDistribucionService::verificar_disponibilidad_ticket(
+            (string) $data['fecha'],
+            (int) $data['numero_correlativo'],
+            isset($data['excluir_ticket_id']) ? (int) $data['excluir_ticket_id'] : null,
+        ));
+    }
+
     public function cambiar_correlativo_ticket_lote(Request $request, int $idLote): JsonResponse
     {
         $data = $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
             'nuevo_numero_correlativo' => 'required|integer|min:1',
             'motivo' => 'nullable|string|max:500',
         ]);
 
         return self::jsonResponse(ValidacionDistribucionService::cambiar_correlativo_ticket_lote(
             $idLote,
+            (string) $data['fecha'],
             (int) $data['nuevo_numero_correlativo'],
             $data['motivo'] ?? null,
             self::getIdEmpleado($request)
@@ -85,12 +102,14 @@ class ValidacionDistribucionController
     public function cambiar_correlativo_ticket_particion(Request $request, int $id): JsonResponse
     {
         $data = $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
             'nuevo_numero_correlativo' => 'required|integer|min:1',
             'motivo' => 'nullable|string|max:500',
         ]);
 
         return self::jsonResponse(ValidacionDistribucionService::cambiar_correlativo_ticket_particion(
             $id,
+            (string) $data['fecha'],
             (int) $data['nuevo_numero_correlativo'],
             $data['motivo'] ?? null,
             self::getIdEmpleado($request)

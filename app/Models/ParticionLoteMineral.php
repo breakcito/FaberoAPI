@@ -12,7 +12,6 @@ class ParticionLoteMineral extends Model
 
     protected $fillable = [
         'id_lote_mineral', // el lote del que esta porcion forma parte
-        'id_ticket_balanza', // el ticket de pesaje de balanza al pesarse esta parte
         'id_recepcion_unidad', // en que carro vino esta parte
         'id_empleado_valida', // quien valido su informacion
         //

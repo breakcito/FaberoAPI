@@ -125,6 +125,47 @@ class CamposBloqueadosHelper
     }
 
     /**
+     * Calcula los campos bloqueados de una guía registrada en programación.
+     *
+     * Solo se bloquean los campos que efectivamente llegaron con valor; los
+     * vacíos siguen editables para que vigilancia pueda completarlos.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $documentos
+     * @return array<int, string>
+     */
+    public static function calcularGuia(array $payload, array $documentos = []): array
+    {
+        $bloqueados = [];
+
+        foreach (['id_punto_origen', 'id_punto_destino', 'id_concesion', 'fecha_emision', 'fecha_inicio_traslado'] as $campo) {
+            if (! empty($payload[$campo])) {
+                $bloqueados[] = $campo;
+            }
+        }
+
+        if ((float) ($payload['peso_guia_remision'] ?? 0) > 0) {
+            $bloqueados[] = 'peso_guia_remision';
+        }
+
+        foreach (['guia_remitente', 'guia_transportista'] as $campo) {
+            if (trim((string) ($payload[$campo] ?? '')) !== '') {
+                $bloqueados[] = $campo;
+            }
+        }
+
+        if (! empty($documentos['guia_remitente'])) {
+            $bloqueados[] = 'guia_remitente_archivo';
+        }
+
+        if (! empty($documentos['guia_transportista'])) {
+            $bloqueados[] = 'guia_transportista_archivo';
+        }
+
+        return $bloqueados;
+    }
+
+    /**
      * Normaliza el valor guardado en la columna JSON (array o null).
      *
      * @return array<int, string>

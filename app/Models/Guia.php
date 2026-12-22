@@ -67,6 +67,7 @@ class Guia extends Model
             }
          */
         'created_at',
+        'campos_bloqueados', // array de string con el nombre de las columnas que el area de vigilancia no puede editar
         'estado', // estadobase
     ];
 }

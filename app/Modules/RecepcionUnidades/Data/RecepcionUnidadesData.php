@@ -720,6 +720,7 @@ class RecepcionUnidadesData
             'g.fecha_emision',
             'g.fecha_en_planta',
             'g.documentos',
+            'g.campos_bloqueados',
             'g.created_at',
             'g.estado',
         ]);
@@ -767,6 +768,7 @@ class RecepcionUnidadesData
                 'fecha_en_planta' => $row->fecha_en_planta,
                 'created_at' => $row->created_at,
                 'es_interno' => $emisor === 'Empresa',
+                'campos_bloqueados' => CamposBloqueadosHelper::normalizar($row->campos_bloqueados ?? null),
                 'estado' => (string) ($row->estado ?? EstadoBase::Activo->value),
             ];
         }
@@ -910,6 +912,7 @@ class RecepcionUnidadesData
                 'id_proveedor' => ($emisor === 'Proveedor' && $idProveedor > 0) ? $idProveedor : 0,
                 'guia_remitente' => $guiaRemitente,
                 'guia_transportista' => $guiaTransportista,
+                'sin_guia_transportista' => ! empty($entrada['sin_guia_transportista']) && $guiaTransportista === '',
                 'guia_remitente_archivo' => $archivoRemitente,
                 'guia_transportista_archivo' => $archivoTransportista,
                 'documentos' => $documentos,
@@ -1089,7 +1092,7 @@ class RecepcionUnidadesData
                     'id_proveedor_emisor' => $g['id_proveedor_emisor'],
                     'guia_remitente' => $g['guia_remitente'] !== '' ? $g['guia_remitente'] : null,
                     'guia_transportista' => $g['guia_transportista'] !== '' ? $g['guia_transportista'] : null,
-                    'sin_guia_transportista' => $g['guia_transportista'] === '',
+                    'sin_guia_transportista' => ! empty($g['sin_guia_transportista']) && $g['guia_transportista'] === '' ? 1 : 0,
                     'documentos' => json_encode($g['documentos']),
                     'estado' => EstadoBase::Activo->value,
                 ];
@@ -1791,19 +1794,25 @@ class RecepcionUnidadesData
             estado: EstadoBase::Activo->value,
         );
 
-        $ticketId = DB::table('ticket_balanza')->insertGetId([
-            'created_at' => now(),
-        ]);
-
-        return LoteMineral::create([
+        $lote = LoteMineral::create([
             'id_recepcion_unidad' => $idRecepcionUnidad,
             'id_empleado_registro' => $idEmpleadoRegistro,
             'correlativo' => $correlativoData['correlativo'],
             'numero_correlativo' => $correlativoData['numero_correlativo'],
             'con_codigo_temporal' => true,
-            'id_ticket_balanza' => $ticketId,
             'created_at' => now()->toDateTimeString(),
         ]);
+
+        $ticketValues = [
+            'id_lote_mineral' => (int) $lote->id,
+            'created_at' => now(),
+        ];
+        if (Schema::hasColumn('ticket_balanza', 'esta_anulado')) {
+            $ticketValues['esta_anulado'] = 0;
+        }
+        DB::table('ticket_balanza')->insertGetId($ticketValues);
+
+        return $lote;
     }
 
     /**
@@ -1816,9 +1825,7 @@ class RecepcionUnidadesData
             return false;
         }
 
-        if ($lote->id_ticket_balanza) {
-            DB::table('ticket_balanza')->where('id', $lote->id_ticket_balanza)->delete();
-        }
+        DB::table('ticket_balanza')->where('id_lote_mineral', $loteId)->delete();
 
         $lote->delete();
 

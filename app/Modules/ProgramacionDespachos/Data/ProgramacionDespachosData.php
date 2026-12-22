@@ -2,6 +2,7 @@
 
 namespace App\Modules\ProgramacionDespachos\Data;
 
+use App\Data\TicketBalanzaData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\EstadoGuiaPrimerTramo;
 use App\Shared\Enums\_Generic\Periodo;
@@ -350,7 +351,7 @@ class ProgramacionDespachosData
                 ddt.id_despacho_detalle,
                 ddt.numero_particion,
                 ddt.peso_tomado,
-                ddt.id_ticket_balanza,
+                tb.id AS id_ticket_balanza,
                 ddt.peso_tara,
                 ddt.fecha_hora_peso_tara,
                 ddt.peso_bruto,
@@ -381,7 +382,7 @@ class ProgramacionDespachosData
             LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
             LEFT JOIN blending b ON b.id = dd.id_blending
             LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
-            LEFT JOIN ticket_balanza tb ON tb.id = ddt.id_ticket_balanza
+            ".TicketBalanzaData::join_activo_distribucion_detalle('ddt.id', 'tb')."
             WHERE ddt.id_recepcion_unidad IN ($placeholders)
             ORDER BY ddt.id ASC
             ";
@@ -1216,7 +1217,7 @@ class ProgramacionDespachosData
                 ddt.id_despacho_detalle,
                 ddt.numero_particion,
                 ddt.peso_tomado,
-                ddt.id_ticket_balanza,
+                tb.id AS id_ticket_balanza,
                 ddt.peso_tara,
                 ddt.fecha_hora_peso_tara,
                 ddt.peso_bruto,
@@ -1248,6 +1249,7 @@ class ProgramacionDespachosData
             LEFT JOIN lote_mineral lm ON lm.id = dd.id_lote_mineral
             LEFT JOIN proveedor p ON p.id = lm.id_proveedor_minero
             LEFT JOIN blending b ON b.id = dd.id_blending
+            ".TicketBalanzaData::join_activo_distribucion_detalle('ddt.id', 'tb')."
             WHERE ddt.id = :id
             LIMIT 1
         ";
@@ -1270,15 +1272,14 @@ class ProgramacionDespachosData
      */
     public static function update_detalle_pesaje(
         int $idDetalle,
-        ?int $idTicketBalanza,
         ?float $pesoTara,
         ?float $pesoBruto,
         ?float $pesoNeto,
         ?bool $confirmarTara = null,
         ?bool $confirmarBruto = null
     ): bool {
-        $sets = ['id_ticket_balanza = ?'];
-        $params = [$idTicketBalanza];
+        $sets = [];
+        $params = [];
 
         if ($pesoTara !== null) {
             $sets[] = 'peso_tara = ?';
@@ -1326,7 +1327,7 @@ class ProgramacionDespachosData
      *
      * @return array{id:int, correlativo:string}
      */
-    public static function generar_ticket_balanza(): array
+    public static function generar_ticket_balanza(?int $idDistribucionDetalle = null): array
     {
         $ticketData = CorrelativoHelper::generar(
             tabla: 'ticket_balanza',
@@ -1338,11 +1339,17 @@ class ProgramacionDespachosData
             incluirPrefijo: false,
         );
 
-        $id = DB::table('ticket_balanza')->insertGetId([
+        $values = [
             'correlativo' => $ticketData['correlativo'],
             'numero_correlativo' => $ticketData['numero_correlativo'],
+            'id_distribucion_detalle' => $idDistribucionDetalle,
             'created_at' => now(),
-        ]);
+        ];
+        if (TicketBalanzaData::has_esta_anulado()) {
+            $values['esta_anulado'] = 0;
+        }
+
+        $id = DB::table('ticket_balanza')->insertGetId($values);
 
         return [
             'id' => (int) $id,

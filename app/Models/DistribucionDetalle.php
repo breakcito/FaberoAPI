@@ -13,7 +13,6 @@ class DistribucionDetalle extends Model
     protected $fillable = [
         'id_recepcion_unidad',
         'id_despacho_detalle',
-        'id_ticket_balanza',
         //
         'numero_particion', // la particion 1, 2, 3... null cuando es todo el lote o todo el blending
         'peso_tomado', // es el peso aproximado que ira en el carro - 1000kg

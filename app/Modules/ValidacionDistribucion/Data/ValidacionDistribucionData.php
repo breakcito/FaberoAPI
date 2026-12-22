@@ -3,10 +3,12 @@
 namespace App\Modules\ValidacionDistribucion\Data;
 
 use App\Data\GuiasData;
+use App\Data\TicketBalanzaData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\ValorizacionCompra\EstadoValorizacionCompra;
 use App\Shared\Enums\ValorizacionVenta\EstadoValorizacionVenta;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ValidacionDistribucionData
 {
@@ -187,7 +189,7 @@ class ValidacionDistribucionData
                 ge.numero_contacto,
                 lm.observaciones,
                 lm.fecha_muestreo,
-                lm.id_ticket_balanza,
+                tb.id AS id_ticket_balanza,
                 ru.id AS id_recepcion_unidad,
                 ru.id_empresa_transporte,
                 et.razon_social AS empresa_transporte_nombre,
@@ -212,7 +214,7 @@ class ValidacionDistribucionData
             LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
             '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', 'lm.id_proveedor_minero', 'ge').'
             LEFT JOIN punto_guia po       ON po.id = ge.id_punto_origen
-            LEFT JOIN ticket_balanza tb   ON tb.id = lm.id_ticket_balanza
+            '.TicketBalanzaData::join_activo_lote('lm.id', 'tb').'
             WHERE (lm.estado IS NULL OR lm.estado != "Eliminado")
               AND lm.peso_neto > 0
               AND (
@@ -300,7 +302,7 @@ class ValidacionDistribucionData
                 ge.numero_contacto,
                 lm.observaciones,
                 lm.fecha_muestreo,
-                lm.id_ticket_balanza,
+                tb.id AS id_ticket_balanza,
                 ru.id AS id_recepcion_unidad,
                 ru.id_empresa_transporte,
                 et.razon_social AS empresa_transporte_nombre,
@@ -325,7 +327,7 @@ class ValidacionDistribucionData
             LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
             '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', 'lm.id_proveedor_minero', 'ge').'
             LEFT JOIN punto_guia po       ON po.id = ge.id_punto_origen
-            LEFT JOIN ticket_balanza tb   ON tb.id = lm.id_ticket_balanza
+            '.TicketBalanzaData::join_activo_lote('lm.id', 'tb').'
             WHERE lm.id = :id_lote
               AND (lm.estado IS NULL OR lm.estado != "Eliminado")
             LIMIT 1
@@ -600,11 +602,22 @@ class ValidacionDistribucionData
             return [];
         }
 
+        $hasEstaAnulado = TicketBalanzaData::has_esta_anulado();
+
         return array_map(
             'intval',
             DB::table('particion_lote_mineral')
                 ->whereIn('id', $idParticiones)
-                ->whereNull('id_ticket_balanza')
+                ->whereNotExists(static function ($q) use ($hasEstaAnulado): void {
+                    $q->select(DB::raw(1))
+                        ->from('ticket_balanza')
+                        ->whereColumn('ticket_balanza.id_particion_lote_mineral', 'particion_lote_mineral.id');
+                    if ($hasEstaAnulado) {
+                        $q->where(static function ($w): void {
+                            $w->where('ticket_balanza.esta_anulado', 0)->orWhereNull('ticket_balanza.esta_anulado');
+                        });
+                    }
+                })
                 ->pluck('id')
                 ->all()
         );
@@ -741,7 +754,7 @@ class ValidacionDistribucionData
 
         $bloqueos = [];
 
-        // 1) Lotes directos (`lote_mineral.id_ticket_balanza`).
+        // 1) Lotes directos (`ticket_balanza.id_lote_mineral`).
         $lotesDirectos = DB::select(
             "SELECT
                 tb.id AS id_ticket_balanza,
@@ -759,7 +772,7 @@ class ValidacionDistribucionData
                     LIMIT 1
                 ) AS valorizacion_viva
              FROM ticket_balanza tb
-             INNER JOIN lote_mineral lm ON lm.id_ticket_balanza = tb.id
+             INNER JOIN lote_mineral lm ON lm.id = tb.id_lote_mineral
              WHERE tb.id IN ({$placeholders})
                AND (lm.estado IS NULL OR lm.estado != 'Eliminado')
                AND (
@@ -788,7 +801,7 @@ class ValidacionDistribucionData
             ];
         }
 
-        // 2) Particiones (`particion_lote_mineral.id_ticket_balanza`).
+        // 2) Particiones (`ticket_balanza.id_particion_lote_mineral`).
         $particiones = DB::select(
             "SELECT
                 tb.id AS id_ticket_balanza,
@@ -806,7 +819,7 @@ class ValidacionDistribucionData
                     LIMIT 1
                 ) AS valorizacion_viva
              FROM ticket_balanza tb
-             INNER JOIN particion_lote_mineral plm ON plm.id_ticket_balanza = tb.id
+             INNER JOIN particion_lote_mineral plm ON plm.id = tb.id_particion_lote_mineral
              INNER JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
              WHERE tb.id IN ({$placeholders})
                AND (plm.estado IS NULL OR plm.estado != 'Eliminado')
@@ -836,7 +849,7 @@ class ValidacionDistribucionData
             ];
         }
 
-        // 3) Despachos (`distribucion_detalle.id_ticket_balanza`).
+        // 3) Despachos (`ticket_balanza.id_distribucion_detalle`).
         $despachos = DB::select(
             "SELECT
                 tb.id AS id_ticket_balanza,
@@ -855,7 +868,7 @@ class ValidacionDistribucionData
                     LIMIT 1
                 ) AS valorizacion_venta_viva
              FROM ticket_balanza tb
-             INNER JOIN distribucion_detalle ddt ON ddt.id_ticket_balanza = tb.id
+             INNER JOIN distribucion_detalle ddt ON ddt.id = tb.id_distribucion_detalle
              INNER JOIN despacho_detalle dd ON dd.id = ddt.id_despacho_detalle
              LEFT JOIN despacho d ON d.id = dd.id_despacho
              WHERE tb.id IN ({$placeholders})
@@ -913,6 +926,127 @@ class ValidacionDistribucionData
     }
 
     /**
+     * Verifica si la columna `esta_anulado` existe en `ticket_balanza`.
+     */
+    public static function has_column_ticket_esta_anulado(): bool
+    {
+        return Schema::hasColumn('ticket_balanza', 'esta_anulado');
+    }
+
+    /**
+     * Obtiene los usos activos de un correlativo en `ticket_balanza` (no bloqueante).
+     *
+     * @return array<int, array{id_ticket_balanza: int, tipo: string, codigo: string}>
+     */
+    public static function get_usos_ticket_correlativo(string $correlativo, ?int $excluirTicketId = null): array
+    {
+        $where = 'tb.correlativo = ?';
+        $params = [$correlativo];
+
+        if ($excluirTicketId !== null && $excluirTicketId > 0) {
+            $where .= ' AND tb.id <> ?';
+            $params[] = $excluirTicketId;
+        }
+
+        if (self::has_column_ticket_esta_anulado()) {
+            $where .= ' AND (tb.esta_anulado = 0 OR tb.esta_anulado IS NULL)';
+        }
+
+        $rows = DB::select(
+            "SELECT
+                tb.id AS id_ticket_balanza,
+                lm.id AS id_lote,
+                lm.correlativo AS lote_correlativo,
+                plm.id AS id_particion,
+                plm.correlativo AS particion_correlativo,
+                ddt.id AS id_distribucion_detalle
+             FROM ticket_balanza tb
+             LEFT JOIN lote_mineral lm ON lm.id = tb.id_lote_mineral
+             LEFT JOIN particion_lote_mineral plm ON plm.id = tb.id_particion_lote_mineral
+             LEFT JOIN distribucion_detalle ddt ON ddt.id = tb.id_distribucion_detalle
+             WHERE {$where}
+             ORDER BY tb.id ASC",
+            $params
+        );
+
+        $usos = [];
+        foreach ($rows as $row) {
+            if ($row->id_lote !== null) {
+                $usos[] = [
+                    'id_ticket_balanza' => (int) $row->id_ticket_balanza,
+                    'tipo' => 'Lote',
+                    'codigo' => (string) ($row->lote_correlativo ?? ('#'.$row->id_lote)),
+                ];
+            } elseif ($row->id_particion !== null) {
+                $usos[] = [
+                    'id_ticket_balanza' => (int) $row->id_ticket_balanza,
+                    'tipo' => 'Partición',
+                    'codigo' => (string) ($row->particion_correlativo ?? ('#'.$row->id_particion)),
+                ];
+            } elseif ($row->id_distribucion_detalle !== null) {
+                $usos[] = [
+                    'id_ticket_balanza' => (int) $row->id_ticket_balanza,
+                    'tipo' => 'Despacho',
+                    'codigo' => '#'.$row->id_distribucion_detalle,
+                ];
+            } else {
+                $usos[] = [
+                    'id_ticket_balanza' => (int) $row->id_ticket_balanza,
+                    'tipo' => 'Ticket',
+                    'codigo' => '#'.$row->id_ticket_balanza,
+                ];
+            }
+        }
+
+        return $usos;
+    }
+
+    /**
+     * Obtiene el siguiente número libre para un prefijo diario DDMMYY.
+     */
+    public static function get_siguiente_numero_ticket_fecha(string $prefijoDmy): int
+    {
+        $row = DB::selectOne(
+            'SELECT COALESCE(MAX(numero_correlativo), 0) AS max_num
+             FROM ticket_balanza
+             WHERE correlativo LIKE ?',
+            [$prefijoDmy.'-%']
+        );
+
+        return ((int) ($row->max_num ?? 0)) + 1;
+    }
+
+    /**
+     * Marca un ticket anterior como anulado para auditoría y completa las referencias
+     * de entidad si estaban nulas.
+     */
+    public static function anular_ticket_balanza(
+        int $idTicket,
+        ?int $idLote = null,
+        ?int $idParticion = null
+    ): void {
+        $ticket = DB::table('ticket_balanza')->where('id', $idTicket)->first();
+        if (! $ticket) {
+            return;
+        }
+
+        $update = [];
+        if (self::has_column_ticket_esta_anulado()) {
+            $update['esta_anulado'] = 1;
+        }
+        if ($idLote !== null && ($ticket->id_lote_mineral ?? null) === null) {
+            $update['id_lote_mineral'] = $idLote;
+        }
+        if ($idParticion !== null && ($ticket->id_particion_lote_mineral ?? null) === null) {
+            $update['id_particion_lote_mineral'] = $idParticion;
+        }
+
+        if (! empty($update)) {
+            DB::table('ticket_balanza')->where('id', $idTicket)->update($update);
+        }
+    }
+
+    /**
      * Trae una sola particion con todos los joins necesarios.
      */
     public static function get_particion_hydrated(int $idParticion): ?object
@@ -925,7 +1059,7 @@ class ValidacionDistribucionData
             SELECT
                 plm.id,
                 plm.id_lote_mineral,
-                plm.id_ticket_balanza,
+                tb.id AS id_ticket_balanza,
                 plm.id_recepcion_unidad,
                 plm.correlativo,
                 plm.particion,
@@ -966,7 +1100,7 @@ class ValidacionDistribucionData
                 v.capacidad AS vehiculo_capacidad,
                 vc.placa AS vehiculo_carreta_placa
             FROM particion_lote_mineral plm
-            LEFT JOIN ticket_balanza tb ON tb.id = plm.id_ticket_balanza
+            ".TicketBalanzaData::join_activo_particion('plm.id', 'tb')."
             LEFT JOIN recepcion_unidad ru ON ru.id = plm.id_recepcion_unidad
             ".self::join_proveedor_principal('ru').'
             LEFT JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
@@ -1050,7 +1184,7 @@ class ValidacionDistribucionData
             SELECT
                 plm.id,
                 plm.id_lote_mineral,
-                plm.id_ticket_balanza,
+                tb.id AS id_ticket_balanza,
                 plm.id_recepcion_unidad,
                 plm.correlativo,
                 plm.particion,
@@ -1094,7 +1228,7 @@ class ValidacionDistribucionData
                 prov.ruc AS proveedor_ruc,
                 lm.observaciones
             FROM particion_lote_mineral plm
-            LEFT JOIN ticket_balanza tb ON tb.id = plm.id_ticket_balanza
+            ".TicketBalanzaData::join_activo_particion('plm.id', 'tb')."
             LEFT JOIN recepcion_unidad ru ON ru.id = plm.id_recepcion_unidad
             ".self::join_proveedor_principal('ru').'
             LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
@@ -1242,8 +1376,8 @@ class ValidacionDistribucionData
 
         FROM particion_lote_mineral plm
         INNER JOIN lote_mineral lot ON lot.id = plm.id_lote_mineral
-        LEFT JOIN ticket_balanza tb ON tb.id = plm.id_ticket_balanza
-        ".self::join_guia_particion('plm', 'gui_p').'
+        ".TicketBalanzaData::join_activo_particion('plm.id', 'tb').'
+        '.self::join_guia_particion('plm', 'gui_p').'
         '.self::join_guia_lote('lot', 'gui').'
         LEFT JOIN recepcion_unidad rec ON rec.id = plm.id_recepcion_unidad
         '.self::join_proveedor_principal('rec').'
@@ -1522,8 +1656,8 @@ class ValidacionDistribucionData
             cr.nombre AS cargo_operador
 
         FROM lote_mineral lot
-        LEFT JOIN ticket_balanza tb ON tb.id = lot.id_ticket_balanza
-        ".self::join_guia_lote('lot', 'gui').'
+        ".TicketBalanzaData::join_activo_lote('lot.id', 'tb').'
+        '.self::join_guia_lote('lot', 'gui').'
         LEFT JOIN recepcion_unidad rec ON rec.id = lot.id_recepcion_unidad
         '.self::join_proveedor_principal('rec').'
         LEFT JOIN vehiculo vh ON vh.id = rec.id_vehiculo
@@ -1565,7 +1699,10 @@ class ValidacionDistribucionData
             INNER JOIN despacho_detalle dd ON dd.id = ddt_unidad.id_despacho_detalle
             INNER JOIN recepcion_unidad ru_unidad ON ru_unidad.id = ddt_unidad.id_recepcion_unidad
             WHERE dd.id_lote_mineral = :id_lote_unidad
-              AND ddt_unidad.id_ticket_balanza IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM ticket_balanza tb_u
+                  WHERE tb_u.id_distribucion_detalle = ddt_unidad.id'.TicketBalanzaData::condicion_activo('tb_u').'
+              )
             ORDER BY ddt_unidad.id DESC
             LIMIT 1
         ) du ON du.id_lote_mineral = lot.id

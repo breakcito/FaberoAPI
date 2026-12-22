@@ -13,6 +13,10 @@ class TicketBalanza extends Model
     protected $fillable = [
         'numero_correlativo',
         'correlativo',
+        'id_lote_mineral',
+        'id_particion_lote_mineral',
+        'id_distribucion_detalle',
+        'esta_anulado',
         'created_at',
     ];
 }

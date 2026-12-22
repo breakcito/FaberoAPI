@@ -603,16 +603,11 @@ class RecepcionUnidadesService
             return ApiResponse::error($errorLimite, 422);
         }
 
-        $esProgramacionPendiente = (bool) $recepcion->es_programacion
-            && empty($recepcion->id_empleado_recepcion);
-
-        $errorBloqueo = $esProgramacionPendiente
-            ? null
-            : self::validar_guias_bloqueadas(
-                $anteriores,
-                $normalizadas,
-                CamposBloqueadosHelper::normalizar($recepcion->campos_bloqueados),
-            );
+        $errorBloqueo = self::validar_guias_bloqueadas(
+            $anteriores,
+            $normalizadas,
+            CamposBloqueadosHelper::normalizar($recepcion->campos_bloqueados),
+        );
         if ($errorBloqueo !== null) {
             return ApiResponse::error($errorBloqueo, 422);
         }
@@ -1156,22 +1151,45 @@ class RecepcionUnidadesService
         return $existente;
     }
 
-    private static function validar_guias_bloqueadas(array $anteriores, array $nuevas, array $bloqueados): ?string
+    private static function validar_guias_bloqueadas(array $anteriores, array $nuevas, array $bloqueadosRecepcion): ?string
     {
-        if (empty($bloqueados)) {
-            return null;
-        }
+        $archivoId = static function (mixed $archivo): string {
+            if (! is_array($archivo)) {
+                return '';
+            }
+
+            return trim((string) ($archivo['path_relativo'] ?? $archivo['url'] ?? ''));
+        };
 
         $mapaAnterior = [];
+        $mapaNuevo = [];
         foreach ($anteriores as $guia) {
-            $clave = self::clave_entidad_guia($guia);
-            $mapaAnterior[$clave] = $guia;
+            $mapaAnterior[self::clave_entidad_guia($guia)] = $guia;
+        }
+        foreach ($nuevas as $guia) {
+            $mapaNuevo[self::clave_entidad_guia($guia)] = $guia;
         }
 
-        foreach ($nuevas as $guia) {
-            $clave = self::clave_entidad_guia($guia);
+        // Impedir eliminar guías que llegaron con campos bloqueados desde programación.
+        foreach ($mapaAnterior as $clave => $anterior) {
+            $bloqueadosGuia = CamposBloqueadosHelper::normalizar($anterior['campos_bloqueados'] ?? []);
+            if (! empty($bloqueadosGuia) && ! isset($mapaNuevo[$clave])) {
+                return 'No se puede eliminar una guía que tiene campos registrados en la programación.';
+            }
+        }
+
+        foreach ($mapaNuevo as $clave => $guia) {
             $anterior = $mapaAnterior[$clave] ?? null;
             if ($anterior === null) {
+                continue;
+            }
+
+            $bloqueados = array_values(array_unique(array_merge(
+                $bloqueadosRecepcion,
+                CamposBloqueadosHelper::normalizar($anterior['campos_bloqueados'] ?? []),
+            )));
+
+            if (empty($bloqueados)) {
                 continue;
             }
 
@@ -1187,6 +1205,20 @@ class RecepcionUnidadesService
                 && (string) ($anterior['guia_transportista'] ?? '') !== (string) ($guia['guia_transportista'] ?? '')
             ) {
                 return 'La guía transportista se registró en la programación y no se puede modificar.';
+            }
+
+            if (
+                in_array('guia_remitente_archivo', $bloqueados, true)
+                && $archivoId($anterior['guia_remitente_archivo'] ?? null) !== $archivoId($guia['guia_remitente_archivo'] ?? null)
+            ) {
+                return 'El archivo de la guía remitente se registró en la programación y no se puede modificar.';
+            }
+
+            if (
+                in_array('guia_transportista_archivo', $bloqueados, true)
+                && $archivoId($anterior['guia_transportista_archivo'] ?? null) !== $archivoId($guia['guia_transportista_archivo'] ?? null)
+            ) {
+                return 'El archivo de la guía transportista se registró en la programación y no se puede modificar.';
             }
         }
 

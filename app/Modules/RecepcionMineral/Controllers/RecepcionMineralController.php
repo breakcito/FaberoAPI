@@ -67,12 +67,28 @@ class RecepcionMineralController extends Controller
             'particionar' => 'nullable|boolean',
             'correlativo' => 'nullable|string|max:20',
             'numero_correlativo' => 'nullable|integer|min:1',
+            'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'numero_contacto' => 'nullable|string|max:50',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
+            'observaciones' => 'nullable|string',
         ]);
 
         $idEmpresa = (int) $request->input('id_empresa');
         $particionar = $request->boolean('particionar');
         $correlativoManual = $request->input('correlativo');
         $numeroCorrelativoManual = $request->input('numero_correlativo');
+        $extras = [
+            'id_proveedor_minero' => $request->input('id_proveedor_minero'),
+            'id_cliente' => $request->input('id_cliente'),
+            'id_punto_origen' => $request->input('id_punto_origen'),
+            'numero_contacto' => $request->input('numero_contacto'),
+            'guia_remitente' => $request->input('guia_remitente'),
+            'guia_transportista' => $request->input('guia_transportista'),
+            'observaciones' => $request->input('observaciones'),
+        ];
 
         return response()->json(RecepcionMineralService::crear_lote(
             $id,
@@ -81,6 +97,7 @@ class RecepcionMineralController extends Controller
             $particionar,
             $correlativoManual,
             $numeroCorrelativoManual !== null ? (int) $numeroCorrelativoManual : null,
+            $extras,
         ));
     }
 
@@ -123,6 +140,7 @@ class RecepcionMineralController extends Controller
 
         $request->validate([
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
             'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
@@ -138,6 +156,7 @@ class RecepcionMineralController extends Controller
 
         $data = [
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
+            'id_cliente' => $request->input('id_cliente'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
@@ -178,6 +197,7 @@ class RecepcionMineralController extends Controller
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable|string',
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
             'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
@@ -198,6 +218,7 @@ class RecepcionMineralController extends Controller
             'observacion_peso_final' => $request->input('observacion_peso_final'),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
+            'id_cliente' => $request->input('id_cliente'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
@@ -252,6 +273,79 @@ class RecepcionMineralController extends Controller
         ];
 
         return response()->json(RecepcionMineralService::get_resumen_balanza($filters));
+    }
+
+    /**
+     * Guardar el archivo (ej. PDF del ticket) en evidencias.peso_inicial o evidencias.peso_final de un lote.
+     */
+    public function guardar_evidencia_peso_lote(Request $request, int $loteId): JsonResponse
+    {
+        $request->validate([
+            'etapa' => ['required', Rule::in(['peso_inicial', 'peso_final'])],
+            'archivo' => 'required|file',
+        ]);
+
+        $archivo = $request->file('archivo');
+        $result = RecepcionMineralService::guardar_evidencia_peso_lote(
+            $loteId,
+            (string) $request->input('etapa'),
+            $archivo,
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
+     * Guardar el archivo (ej. PDF del ticket) en evidencias.peso_inicial o evidencias.peso_final de una partición.
+     */
+    public function guardar_evidencia_peso_particion(Request $request, int $idParticion): JsonResponse
+    {
+        $request->validate([
+            'etapa' => ['required', Rule::in(['peso_inicial', 'peso_final'])],
+            'archivo' => 'required|file',
+        ]);
+
+        $archivo = $request->file('archivo');
+        $result = RecepcionMineralService::guardar_evidencia_peso_particion(
+            $idParticion,
+            (string) $request->input('etapa'),
+            $archivo,
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
+     * Actualizar información de cabecera/guías de un lote desde el modal de Balanza.
+     */
+    public function actualizar_informacion_lote(Request $request, int $loteId): JsonResponse
+    {
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser && ! empty($authUser->id_empleado) ? (int) $authUser->id_empleado : null;
+
+        $request->validate([
+            'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'numero_contacto' => 'nullable|string|max:50',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
+            'observaciones' => 'nullable|string',
+        ]);
+
+        $data = [];
+        foreach (['id_proveedor_minero', 'id_cliente', 'id_punto_origen', 'numero_contacto', 'guia_remitente', 'guia_transportista', 'observaciones'] as $campo) {
+            if ($request->exists($campo)) {
+                $data[$campo] = $request->input($campo);
+            }
+        }
+
+        $result = RecepcionMineralService::actualizar_informacion_lote($loteId, $data, $idEmpleado);
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
     }
 
     /**
@@ -414,18 +508,22 @@ class RecepcionMineralController extends Controller
 
         $request->validate([
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
             'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
+            'observaciones' => 'nullable|string',
         ]);
 
-        $data = [
-            'id_proveedor_minero' => $request->input('id_proveedor_minero'),
-            'numero_contacto' => $request->input('numero_contacto'),
-            'tipo_producto' => $request->input('tipo_producto'),
-            'tipo_mineral' => $request->input('tipo_mineral'),
-        ];
+        $data = [];
+        foreach (['id_proveedor_minero', 'id_cliente', 'numero_contacto', 'tipo_producto', 'tipo_mineral', 'guia_remitente', 'guia_transportista', 'observaciones'] as $campo) {
+            if ($request->exists($campo)) {
+                $data[$campo] = $request->input($campo);
+            }
+        }
         if ($request->exists('id_punto_origen')) {
             $data['id_punto_origen'] = $request->input('id_punto_origen');
         }
@@ -506,6 +604,7 @@ class RecepcionMineralController extends Controller
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable',
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
             'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
@@ -525,6 +624,7 @@ class RecepcionMineralController extends Controller
             'observacion_peso_inicial' => $request->input('observacion_peso_inicial'),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
+            'id_cliente' => $request->input('id_cliente'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
@@ -567,6 +667,7 @@ class RecepcionMineralController extends Controller
             'evidencias.*' => 'file',
             'evidencias_existentes' => 'nullable',
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
             'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'numero_contacto' => 'nullable|string|max:50',
             'tipo_producto' => 'nullable|string|max:100',
@@ -586,6 +687,7 @@ class RecepcionMineralController extends Controller
             'observacion_peso_final' => $request->input('observacion_peso_final'),
             'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
+            'id_cliente' => $request->input('id_cliente'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
@@ -699,13 +801,53 @@ class RecepcionMineralController extends Controller
                 'integer',
                 'exists:despacho,id',
             ],
+            'asignaciones_lotes' => ['nullable', 'array'],
+            'asignaciones_lotes.*.id_lote_mineral' => ['required', 'integer', 'exists:lote_mineral,id'],
+            'asignaciones_lotes.*.id_proveedor_minero' => ['nullable', 'integer', 'exists:proveedor,id'],
+            'asignaciones_lotes.*.id_cliente' => ['nullable', 'integer', 'exists:cliente,id'],
         ]);
 
         $idDespacho = isset($validated['id_despacho']) && $validated['id_despacho'] !== null
             ? (int) $validated['id_despacho']
             : null;
+        $asignacionesLotes = is_array($validated['asignaciones_lotes'] ?? null)
+            ? $validated['asignaciones_lotes']
+            : [];
 
-        $result = RecepcionMineralService::actualizar_tipo_ingreso($id, (string) $validated['tipo_ingreso'], $idDespacho);
+        $result = RecepcionMineralService::actualizar_tipo_ingreso(
+            $id,
+            (string) $validated['tipo_ingreso'],
+            $idDespacho,
+            $asignacionesLotes,
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
+     * Subir o reemplazar los archivos PDF/imagen de guía remitente y/o transportista desde Balanza.
+     */
+    public function actualizar_archivos_guia(Request $request, int $id): JsonResponse
+    {
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = $authUser && ! empty($authUser->id_empleado) ? (int) $authUser->id_empleado : null;
+
+        $request->validate([
+            'id_guia' => 'nullable|integer|exists:guia,id',
+            'guia_remitente_archivo' => 'nullable|file',
+            'guia_transportista_archivo' => 'nullable|file',
+        ]);
+
+        $remitente = $request->file('guia_remitente_archivo');
+        $transportista = $request->file('guia_transportista_archivo');
+
+        if (! $remitente && ! $transportista) {
+            return response()->json(ApiResponse::error('Debe seleccionar al menos un archivo para subir.', 422), 422);
+        }
+
+        $idGuia = $request->filled('id_guia') ? (int) $request->input('id_guia') : null;
+        $result = RecepcionMineralService::actualizar_archivos_guia($id, $idGuia, $remitente, $transportista, $idEmpleado);
         $status = ($result['success'] ?? false) ? 200 : 422;
 
         return response()->json($result, $status);

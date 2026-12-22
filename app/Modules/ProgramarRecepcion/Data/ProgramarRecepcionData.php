@@ -470,6 +470,7 @@ class ProgramarRecepcionData
                 self::sync_guias($id, $guias, $idEmpleadoAutoriza);
             } elseif ($tipoIngreso === self::TIPO_OTROS_SERVICIOS) {
                 self::sync_clientes_recepcion($id, $clientes);
+                self::sync_guias($id, $guias, $idEmpleadoAutoriza);
             } elseif ($tipoIngreso === self::TIPO_DESPACHO_MINERAL) {
                 if (! empty($clientes)) {
                     self::sync_clientes_recepcion($id, $clientes);
@@ -542,7 +543,7 @@ class ProgramarRecepcionData
         $clientesNuevos = in_array($tipoIngreso, [self::TIPO_OTROS_SERVICIOS, self::TIPO_DESPACHO_MINERAL], true)
             ? self::normalizar_ids($data['clientes'] ?? [])
             : [];
-        $guiasNuevas = in_array($tipoIngreso, [self::TIPO_RECEPCION_MINERAL, self::TIPO_DESPACHO_MINERAL], true)
+        $guiasNuevas = in_array($tipoIngreso, [self::TIPO_RECEPCION_MINERAL, self::TIPO_OTROS_SERVICIOS, self::TIPO_DESPACHO_MINERAL], true)
             ? (is_array($data['guias'] ?? null) ? $data['guias'] : [])
             : [];
 
@@ -973,6 +974,7 @@ class ProgramarRecepcionData
                 g.guia_transportista,
                 g.sin_guia_transportista,
                 g.documentos,
+                g.campos_bloqueados,
                 g.created_at,
                 g.estado
             FROM guia g
@@ -1022,6 +1024,7 @@ class ProgramarRecepcionData
                 'documentos' => $docs,
                 'guia_remitente_archivo' => $docs['guia_remitente'] ?? null,
                 'guia_transportista_archivo' => $docs['guia_transportista'] ?? null,
+                'campos_bloqueados' => CamposBloqueadosHelper::normalizar($row->campos_bloqueados ?? null),
                 'created_at' => $row->created_at !== null ? (string) $row->created_at : null,
                 'estado' => $row->estado !== null ? (string) $row->estado : null,
             ];
@@ -1067,10 +1070,14 @@ class ProgramarRecepcionData
                 'fecha_emision' => ! empty($guia['fecha_emision']) ? $guia['fecha_emision'] : null,
                 'guia_remitente' => trim((string) ($guia['guia_remitente'] ?? '')) ?: null,
                 'guia_transportista' => $guiaTransportista !== '' ? $guiaTransportista : null,
-                'sin_guia_transportista' => $guiaTransportista === '' ? 1 : 0,
+                'sin_guia_transportista' => ! empty($guia['sin_guia_transportista']) && $guiaTransportista === '' ? 1 : 0,
                 'documentos' => ! empty($guia['documentos']) ? json_encode($guia['documentos']) : null,
                 'estado' => EstadoBase::Activo->value,
             ];
+
+            $docsGuia = is_array($guia['documentos'] ?? null) ? $guia['documentos'] : [];
+            $camposBloqueados = CamposBloqueadosHelper::calcularGuia($payload, $docsGuia);
+            $payload['campos_bloqueados'] = ! empty($camposBloqueados) ? json_encode($camposBloqueados) : null;
 
             if ($idGuia !== null && in_array($idGuia, $idsExistentes, true)) {
                 DB::table('guia')->where('id', $idGuia)->update($payload);

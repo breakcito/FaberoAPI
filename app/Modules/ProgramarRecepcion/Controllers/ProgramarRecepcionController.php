@@ -112,6 +112,7 @@ class ProgramarRecepcionController extends Controller
         $request->validate([
             'observacion' => 'nullable|string',
             'estado_ingreso' => ['nullable', 'string', Rule::in(array_column(EstadoSalida::cases(), 'value'))],
+            'tipo_ingreso' => ['nullable', 'string', Rule::in(['Recepción de Mineral', 'Despacho de Mineral', 'Otros Servicios'])],
             'evidencias' => 'nullable|array',
             'evidencias.*' => 'file',
         ]);
@@ -138,6 +139,9 @@ class ProgramarRecepcionController extends Controller
         if ($request->filled('estado_ingreso')) {
             $overrides['estado_ingreso'] = (string) $request->input('estado_ingreso');
         }
+        if ($request->filled('tipo_ingreso')) {
+            $overrides['tipo_ingreso'] = (string) $request->input('tipo_ingreso');
+        }
 
         $observacion = $request->input('observacion');
         $archivos = [];
@@ -147,6 +151,13 @@ class ProgramarRecepcionController extends Controller
                 $archivos = [$archivos];
             }
         }
+
+        $proveedores = $request->has('proveedores')
+            ? self::decodificar_lista_int($request->input('proveedores'))
+            : null;
+        $clientes = $request->has('clientes')
+            ? self::decodificar_lista_int($request->input('clientes'))
+            : null;
 
         $guias = $request->has('guias') ? self::decodificar_guias($request->input('guias')) : null;
         $guiasArchivos = $request->file('guias_archivos', []);
@@ -162,6 +173,8 @@ class ProgramarRecepcionController extends Controller
             $archivos,
             $guias,
             $guiasArchivos,
+            $proveedores,
+            $clientes,
         ));
     }
 
@@ -246,6 +259,8 @@ class ProgramarRecepcionController extends Controller
             'guias.*.id' => 'nullable|integer',
             'guias.*.id_proveedor' => 'nullable|integer|exists:proveedor,id',
             'guias.*.id_proveedor_emisor' => 'nullable|integer|exists:proveedor,id',
+            'guias.*.id_cliente' => 'nullable|integer|exists:cliente,id',
+            'guias.*.id_cliente_emisor' => 'nullable|integer|exists:cliente,id',
             'guias.*.id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
             'guias.*.id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
             'guias.*.id_concesion' => 'nullable|integer|exists:concesion,id',

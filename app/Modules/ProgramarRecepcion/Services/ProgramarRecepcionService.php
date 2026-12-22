@@ -125,7 +125,33 @@ class ProgramarRecepcionService
         array $archivosEvidencias = [],
         ?array $guias = null,
         array $guiasArchivos = [],
+        ?array $proveedores = null,
+        ?array $clientes = null,
     ): array {
+        $recepcionActual = ProgramarRecepcionData::get_programacion_by_id($id);
+        if (! $recepcionActual) {
+            return ApiResponse::error('No se encontró la programación indicada.');
+        }
+
+        // Respetar lo ya definido en la programación: solo permitir completar lo que llegó vacío.
+        if (array_key_exists('tipo_ingreso', $overrides) && ! empty($recepcionActual['tipo_ingreso'])) {
+            unset($overrides['tipo_ingreso']);
+        }
+
+        if ($proveedores !== null && ! empty($proveedores) && empty($recepcionActual['proveedores'])) {
+            $resProv = RecepcionUnidadesService::set_proveedores($id, $proveedores, $idEmpleadoRecepcion);
+            if (! ($resProv['success'] ?? false)) {
+                return $resProv;
+            }
+        }
+
+        if ($clientes !== null && ! empty($clientes) && empty($recepcionActual['clientes'])) {
+            $resCli = RecepcionUnidadesService::set_clientes($id, $clientes, $idEmpleadoRecepcion);
+            if (! ($resCli['success'] ?? false)) {
+                return $resCli;
+            }
+        }
+
         if ($guias !== null) {
             $resGuias = RecepcionUnidadesService::set_guias(
                 $id,
@@ -270,27 +296,32 @@ class ProgramarRecepcionService
         } elseif ($tipoIngreso === ProgramarRecepcionData::TIPO_OTROS_SERVICIOS) {
             $clientes = self::normalizar_ids($clientesCrudos);
             $data['clientes'] = $clientes;
+            $clientesConGuia = [];
 
-            // Garantizar una fila en `guia` por cada cliente de Otros Servicios.
+            foreach ($guiasCrudas as $indice => $entrada) {
+                if (! is_array($entrada)) {
+                    continue;
+                }
+
+                $idCliente = (int) ($entrada['id_cliente_emisor'] ?? $entrada['id_cliente'] ?? 0);
+                if ($idCliente <= 0) {
+                    continue;
+                }
+                if (! empty($clientes) && ! in_array($idCliente, $clientes, true)) {
+                    continue;
+                }
+
+                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
+                $documentos = self::resolver_documentos_guia($entrada, $archivos);
+                $data['guias'][] = self::armar_guia_entrada_cliente($entrada, $idCliente, $documentos);
+                $clientesConGuia[$idCliente] = true;
+            }
+
+            // Garantizar una fila en `guia` por cada cliente seleccionado aunque no se llenen datos todavía.
             foreach ($clientes as $idCliente) {
-                $data['guias'][] = [
-                    'id' => null,
-                    'momento' => 'Entrada',
-                    'emisor' => 'Cliente',
-                    'id_empresa_emisora' => null,
-                    'id_cliente_emisor' => $idCliente,
-                    'id_proveedor_emisor' => null,
-                    'id_punto_origen' => null,
-                    'id_punto_destino' => null,
-                    'id_concesion' => null,
-                    'peso_guia_remision' => 0,
-                    'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
-                    'fecha_emision' => null,
-                    'fecha_inicio_traslado' => null,
-                    'guia_remitente' => '',
-                    'guia_transportista' => '',
-                    'documentos' => self::resolver_documentos_guia([], []),
-                ];
+                if (! isset($clientesConGuia[$idCliente])) {
+                    $data['guias'][] = self::armar_guia_entrada_cliente([], $idCliente, self::resolver_documentos_guia([], []));
+                }
             }
         } elseif ($tipoIngreso === ProgramarRecepcionData::TIPO_DESPACHO_MINERAL) {
             $idDespacho = $data['id_despacho'];
@@ -371,6 +402,36 @@ class ProgramarRecepcionService
             'id_punto_origen' => ! empty($entrada['id_punto_origen']) ? (int) $entrada['id_punto_origen'] : null,
             'id_punto_destino' => null,
             'id_concesion' => ! empty($entrada['id_concesion']) ? (int) $entrada['id_concesion'] : null,
+            'peso_guia_remision' => isset($entrada['peso_guia_remision']) && $entrada['peso_guia_remision'] !== '' ? (float) $entrada['peso_guia_remision'] : 0,
+            'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+            'fecha_emision' => ! empty($entrada['fecha_emision']) ? substr((string) $entrada['fecha_emision'], 0, 10) : null,
+            'fecha_inicio_traslado' => ! empty($entrada['fecha_inicio_traslado']) ? substr((string) $entrada['fecha_inicio_traslado'], 0, 10) : null,
+            'guia_remitente' => $guiaRemitente,
+            'guia_transportista' => $guiaTransportista,
+            'documentos' => $documentos,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $entrada
+     * @param  array<string, mixed>  $documentos
+     * @return array<string, mixed>
+     */
+    private static function armar_guia_entrada_cliente(array $entrada, int $idCliente, array $documentos): array
+    {
+        $guiaRemitente = strtoupper(trim((string) ($entrada['guia_remitente'] ?? '')));
+        $guiaTransportista = strtoupper(trim((string) ($entrada['guia_transportista'] ?? '')));
+
+        return [
+            'id' => ! empty($entrada['id']) ? (int) $entrada['id'] : null,
+            'momento' => 'Entrada',
+            'emisor' => 'Cliente',
+            'id_empresa_emisora' => null,
+            'id_cliente_emisor' => $idCliente,
+            'id_proveedor_emisor' => null,
+            'id_punto_origen' => ! empty($entrada['id_punto_origen']) ? (int) $entrada['id_punto_origen'] : null,
+            'id_punto_destino' => null,
+            'id_concesion' => null,
             'peso_guia_remision' => isset($entrada['peso_guia_remision']) && $entrada['peso_guia_remision'] !== '' ? (float) $entrada['peso_guia_remision'] : 0,
             'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
             'fecha_emision' => ! empty($entrada['fecha_emision']) ? substr((string) $entrada['fecha_emision'], 0, 10) : null,

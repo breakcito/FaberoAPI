@@ -2,6 +2,7 @@
 
 namespace App\Modules\ValidacionDistribucion\Services;
 
+use App\Data\TicketBalanzaData;
 use App\Models\ParticionLoteMineral;
 use App\Models\RecepcionUnidad;
 use App\Modules\RecepcionMineral\Data\RecepcionMineralData;
@@ -11,6 +12,7 @@ use App\Shared\Enums\_Generic\Periodo;
 use App\Shared\Helpers\CorrelativoHelper;
 use App\Shared\Responses\_Generic\RES_CambiosLog;
 use App\Shared\Responses\ApiResponse;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 class ValidacionDistribucionService
@@ -244,16 +246,47 @@ class ValidacionDistribucionService
     }
 
     /**
-     * Reordenar atómicamente el correlativo del ticket de balanza de un lote.
+     * Verifica (de forma no bloqueante) si un correlativo DDMMYY-N ya está en uso
+     * y sugiere el siguiente número libre para esa fecha.
+     */
+    public static function verificar_disponibilidad_ticket(
+        string $fecha,
+        int $numeroCorrelativo,
+        ?int $excluirTicketId = null
+    ): array {
+        $fechaCarbon = Carbon::createFromFormat('Y-m-d', $fecha);
+        if (! $fechaCarbon) {
+            return self::errorResponse('Fecha inválida. Use formato YYYY-MM-DD.', 422);
+        }
+
+        $prefijo = $fechaCarbon->format('dmy');
+        $correlativo = "{$prefijo}-{$numeroCorrelativo}";
+        $usos = ValidacionDistribucionData::get_usos_ticket_correlativo($correlativo, $excluirTicketId);
+        $siguiente = ValidacionDistribucionData::get_siguiente_numero_ticket_fecha($prefijo);
+
+        return ApiResponse::success([
+            'correlativo' => $correlativo,
+            'en_uso' => count($usos) > 0,
+            'usos' => $usos,
+            'siguiente_disponible' => $siguiente,
+        ], count($usos) > 0
+            ? "El ticket {$correlativo} ya está en uso."
+            : "El ticket {$correlativo} está disponible.");
+    }
+
+    /**
+     * Cambia el ticket de balanza de un lote anulando el anterior y emitiendo
+     * uno nuevo con la fecha y número indicados (sin reordenamiento en cascada).
      */
     public static function cambiar_correlativo_ticket_lote(
         int $idLote,
+        string $fecha,
         int $nuevoNumeroCorrelativo,
         ?string $motivo,
         int $idEmpleado
     ): array {
         try {
-            return DB::transaction(function () use ($idLote, $nuevoNumeroCorrelativo, $motivo, $idEmpleado): array {
+            return DB::transaction(function () use ($idLote, $fecha, $nuevoNumeroCorrelativo, $motivo, $idEmpleado): array {
                 $lote = ValidacionDistribucionData::get_lote_for_update($idLote);
                 if (! $lote) {
                     return self::errorResponse('No se encontró el lote.', 404);
@@ -264,35 +297,40 @@ class ValidacionDistribucionService
                     return self::errorResponse($motivoBloqueo, 422);
                 }
 
-                if ($lote->id_ticket_balanza === null) {
+                $ticketActivo = TicketBalanzaData::get_activo_lote($idLote, true);
+                if (! $ticketActivo) {
                     return self::errorResponse('El lote no tiene un ticket de balanza asignado.', 422);
                 }
 
-                return self::ejecutar_reordenamiento_ticket(
+                return self::ejecutar_cambio_ticket(
                     idLoteOrigen: $idLote,
-                    idTicketOrigen: (int) $lote->id_ticket_balanza,
+                    idParticionOrigen: null,
+                    idTicketOrigen: (int) $ticketActivo->id,
                     etiquetaOrigen: 'lote '.($lote->correlativo ?? ('#'.$idLote)),
+                    fecha: $fecha,
                     nuevoNumero: $nuevoNumeroCorrelativo,
                     motivo: $motivo,
                     idEmpleado: $idEmpleado
                 );
             });
         } catch (\Throwable $e) {
-            return self::errorResponse('Error al reordenar el correlativo del ticket: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al cambiar el ticket de balanza: '.$e->getMessage(), 500);
         }
     }
 
     /**
-     * Reordenar atómicamente el correlativo del ticket de balanza de una partición.
+     * Cambia el ticket de balanza de una partición anulando el anterior y emitiendo
+     * uno nuevo con la fecha y número indicados (sin reordenamiento en cascada).
      */
     public static function cambiar_correlativo_ticket_particion(
         int $idParticion,
+        string $fecha,
         int $nuevoNumeroCorrelativo,
         ?string $motivo,
         int $idEmpleado
     ): array {
         try {
-            return DB::transaction(function () use ($idParticion, $nuevoNumeroCorrelativo, $motivo, $idEmpleado): array {
+            return DB::transaction(function () use ($idParticion, $fecha, $nuevoNumeroCorrelativo, $motivo, $idEmpleado): array {
                 $particion = ValidacionDistribucionData::get_particion_for_update($idParticion);
                 if (! $particion) {
                     return self::errorResponse('No se encontró la partición.', 404);
@@ -309,32 +347,38 @@ class ValidacionDistribucionService
                     return self::errorResponse($motivoBloqueo, 422);
                 }
 
-                if ($particion->id_ticket_balanza === null) {
+                $ticketActivo = TicketBalanzaData::get_activo_particion($idParticion, true);
+                if (! $ticketActivo) {
                     return self::errorResponse('La partición no tiene un ticket de balanza asignado.', 422);
                 }
 
-                return self::ejecutar_reordenamiento_ticket(
+                return self::ejecutar_cambio_ticket(
                     idLoteOrigen: $idLote,
-                    idTicketOrigen: (int) $particion->id_ticket_balanza,
+                    idParticionOrigen: $idParticion,
+                    idTicketOrigen: (int) $ticketActivo->id,
                     etiquetaOrigen: 'partición '.($particion->correlativo ?? ('#'.$idParticion)),
+                    fecha: $fecha,
                     nuevoNumero: $nuevoNumeroCorrelativo,
                     motivo: $motivo,
                     idEmpleado: $idEmpleado
                 );
             });
         } catch (\Throwable $e) {
-            return self::errorResponse('Error al reordenar el correlativo del ticket: '.$e->getMessage(), 500);
+            return self::errorResponse('Error al cambiar el ticket de balanza: '.$e->getMessage(), 500);
         }
     }
 
     /**
-     * Algoritmo atómico de reordenamiento de correlativos `ticket_balanza`.
+     * Anula el ticket anterior y crea uno nuevo con fecha/número elegidos libremente.
+     * No bloquea por duplicados ni desplaza otros tickets.
      * Debe invocarse dentro de `DB::transaction()`.
      */
-    private static function ejecutar_reordenamiento_ticket(
+    private static function ejecutar_cambio_ticket(
         int $idLoteOrigen,
+        ?int $idParticionOrigen,
         int $idTicketOrigen,
         string $etiquetaOrigen,
+        string $fecha,
         int $nuevoNumero,
         ?string $motivo,
         int $idEmpleado
@@ -344,140 +388,81 @@ class ValidacionDistribucionService
             return self::errorResponse('No se encontró el ticket de balanza asociado.', 404);
         }
 
+        $fechaCarbon = Carbon::createFromFormat('Y-m-d', $fecha);
+        if (! $fechaCarbon) {
+            return self::errorResponse('Fecha inválida. Use formato YYYY-MM-DD.', 422);
+        }
+
         $correlativoActual = (string) ($ticketOrigen->correlativo ?? '');
-        $posGuion = strrpos($correlativoActual, '-');
-        if ($posGuion === false) {
-            return self::errorResponse(
-                "El correlativo actual '{$correlativoActual}' no tiene el formato esperado {prefijo}-{número}.",
-                422
-            );
-        }
+        $numeroAnterior = $ticketOrigen->numero_correlativo !== null
+            ? (int) $ticketOrigen->numero_correlativo
+            : null;
+        $prefijo = $fechaCarbon->format('dmy');
+        $nuevoCorrelativo = "{$prefijo}-{$nuevoNumero}";
 
-        $prefijo = substr($correlativoActual, 0, $posGuion);
-        $sufijo = substr($correlativoActual, $posGuion + 1);
-        if ($prefijo === '' || ! ctype_digit($sufijo)) {
-            return self::errorResponse(
-                "El correlativo actual '{$correlativoActual}' no tiene un sufijo numérico válido.",
-                422
-            );
-        }
-
-        $oldNum = (int) $sufijo;
-        $newNum = $nuevoNumero;
-
-        if ($newNum === $oldNum) {
+        if ($nuevoCorrelativo === $correlativoActual) {
             return ApiResponse::success([
-                'prefijo' => $prefijo,
+                'id_ticket_anterior' => $idTicketOrigen,
+                'id_ticket_nuevo' => $idTicketOrigen,
                 'correlativo_anterior' => $correlativoActual,
                 'correlativo_nuevo' => $correlativoActual,
-                'numero_anterior' => $oldNum,
-                'numero_nuevo' => $newNum,
-                'reordenados' => [],
-            ], 'El ticket ya tiene ese número correlativo. No se realizaron cambios.');
+                'numero_anterior' => $numeroAnterior,
+                'numero_nuevo' => $nuevoNumero,
+                'fecha_nueva' => $fecha,
+                'sin_cambios' => true,
+                'duplicados' => [],
+            ], 'El ticket ya tiene ese código. No se realizaron cambios.');
         }
 
-        $desplazamiento = $newNum < $oldNum ? 1 : -1;
-        $minNum = $desplazamiento === 1 ? $newNum : ($oldNum + 1);
-        $maxNum = $desplazamiento === 1 ? ($oldNum - 1) : $newNum;
+        // 1) Consultar duplicados activos únicamente de forma informativa (NO bloqueante).
+        $duplicados = ValidacionDistribucionData::get_usos_ticket_correlativo($nuevoCorrelativo, $idTicketOrigen);
 
-        $afectados = ValidacionDistribucionData::get_tickets_por_prefijo_y_rango_for_update($prefijo, $minNum, $maxNum);
-        // Excluir el ticket origen por seguridad.
-        $afectados = array_values(array_filter(
-            $afectados,
-            fn (object $t): bool => (int) $t->id !== $idTicketOrigen
-        ));
-
-        $idsRango = array_map(fn (object $t): int => (int) $t->id, $afectados);
-        $idsVerificar = array_values(array_unique(array_merge([$idTicketOrigen], $idsRango)));
-
-        $bloqueos = ValidacionDistribucionData::get_bloqueos_tickets($idsVerificar);
-        if (! empty($bloqueos)) {
-            $detalles = array_map(
-                fn (array $b): string => "Ticket {$b['ticket_correlativo']} ({$b['tipo']} {$b['codigo']}: {$b['motivo']})",
-                $bloqueos
-            );
-
-            return self::errorResponse(
-                'No se puede reordenar el correlativo porque hay ticket(s) valorizados o con valorización viva en el rango afectado: '.implode('; ', $detalles).'.',
-                422,
-                ['bloqueos' => $bloqueos]
-            );
-        }
-
-        // Ordenar afectados: DESC si desplaza +1, ASC si desplaza -1.
-        usort($afectados, function (object $a, object $b) use ($desplazamiento): int {
-            $na = (int) $a->numero_correlativo;
-            $nb = (int) $b->numero_correlativo;
-
-            return $desplazamiento === 1 ? ($nb <=> $na) : ($na <=> $nb);
-        });
-
-        // 1) Liberar correlativo del origen con valor temporal único.
-        ValidacionDistribucionData::actualizar_ticket_correlativo($idTicketOrigen, 'TMP-'.$idTicketOrigen);
-
-        $reordenados = [];
-
-        // 2) Desplazar los tickets afectados evitando colisiones.
-        foreach ($afectados as $t) {
-            $idT = (int) $t->id;
-            $numAnt = (int) $t->numero_correlativo;
-            $corrAnt = (string) $t->correlativo;
-            $numNuevo = $numAnt + $desplazamiento;
-            $corrNuevo = $prefijo.'-'.$numNuevo;
-
-            ValidacionDistribucionData::actualizar_ticket_correlativo($idT, $corrNuevo, $numNuevo);
-
-            $reordenados[] = [
-                'id_ticket_balanza' => $idT,
-                'correlativo_anterior' => $corrAnt,
-                'correlativo_nuevo' => $corrNuevo,
-                'numero_anterior' => $numAnt,
-                'numero_nuevo' => $numNuevo,
-                'es_origen' => false,
-            ];
-        }
-
-        // 3) Asignar nuevo correlativo al ticket origen.
-        $nuevoCorrelativoOrigen = $prefijo.'-'.$newNum;
-        ValidacionDistribucionData::actualizar_ticket_correlativo($idTicketOrigen, $nuevoCorrelativoOrigen, $newNum);
-
-        array_unshift($reordenados, [
-            'id_ticket_balanza' => $idTicketOrigen,
-            'correlativo_anterior' => $correlativoActual,
-            'correlativo_nuevo' => $nuevoCorrelativoOrigen,
-            'numero_anterior' => $oldNum,
-            'numero_nuevo' => $newNum,
-            'es_origen' => true,
-        ]);
-
-        // 4) Auditoría en `lote_mineral.log_cambios`.
-        $cambiosLog = array_map(
-            fn (array $item): array => [
-                'campo_bd' => 'ticket_balanza.correlativo',
-                'campo' => $item['es_origen']
-                    ? "Correlativo ticket ({$etiquetaOrigen})"
-                    : "Reordenamiento ticket #{$item['id_ticket_balanza']}",
-                'valor_anterior' => $item['correlativo_anterior'],
-                'valor_nuevo' => $item['correlativo_nuevo'],
-            ],
-            $reordenados
+        // 2) Anular el ticket anterior dejando rastro de auditoría.
+        ValidacionDistribucionData::anular_ticket_balanza(
+            idTicket: $idTicketOrigen,
+            idLote: $idParticionOrigen === null ? $idLoteOrigen : null,
+            idParticion: $idParticionOrigen
         );
 
+        // 3) Insertar nuevo ticket con la fecha y número indicados.
+        //    La relación vive en `ticket_balanza` (`id_lote_mineral` / `id_particion_lote_mineral`).
+        $nuevoValues = [
+            'correlativo' => $nuevoCorrelativo,
+            'numero_correlativo' => $nuevoNumero,
+            'id_lote_mineral' => $idParticionOrigen === null ? $idLoteOrigen : null,
+            'id_particion_lote_mineral' => $idParticionOrigen,
+            'created_at' => $fecha.' '.now()->format('H:i:s'),
+        ];
+        if (ValidacionDistribucionData::has_column_ticket_esta_anulado()) {
+            $nuevoValues['esta_anulado'] = 0;
+        }
+        $idTicketNuevo = ValidacionDistribucionData::insert_ticket_balanza($nuevoValues);
+
+        // 4) Auditoría en `lote_mineral.log_cambios`.
         $motivoFinal = $motivo !== null && trim($motivo) !== ''
             ? trim($motivo)
-            : "Reordenamiento de correlativo de ticket ({$correlativoActual} → {$nuevoCorrelativoOrigen})";
+            : "Cambio de ticket ({$correlativoActual} anulado → nuevo {$nuevoCorrelativo})";
 
+        $cambiosLog = [[
+            'campo_bd' => 'ticket_balanza.correlativo',
+            'campo' => "Correlativo ticket ({$etiquetaOrigen})",
+            'valor_anterior' => $correlativoActual,
+            'valor_nuevo' => $nuevoCorrelativo,
+        ]];
         $logEntry = RES_CambiosLog::crear($idEmpleado, $motivoFinal, $cambiosLog);
         ValidacionDistribucionData::append_lote_log_cambios($idLoteOrigen, $logEntry);
 
         return ApiResponse::success([
-            'prefijo' => $prefijo,
+            'id_ticket_anterior' => $idTicketOrigen,
+            'id_ticket_nuevo' => $idTicketNuevo,
             'correlativo_anterior' => $correlativoActual,
-            'correlativo_nuevo' => $nuevoCorrelativoOrigen,
-            'numero_anterior' => $oldNum,
-            'numero_nuevo' => $newNum,
-            'reordenados' => $reordenados,
-        ], "Correlativo actualizado de {$correlativoActual} a {$nuevoCorrelativoOrigen} (".count($reordenados).' ticket(s) ajustado(s)).');
+            'correlativo_nuevo' => $nuevoCorrelativo,
+            'numero_anterior' => $numeroAnterior,
+            'numero_nuevo' => $nuevoNumero,
+            'fecha_nueva' => $fecha,
+            'sin_cambios' => false,
+            'duplicados' => $duplicados,
+        ], "Ticket actualizado: {$correlativoActual} (anulado) → {$nuevoCorrelativo}.");
     }
 
     /**
@@ -626,17 +611,18 @@ class ValidacionDistribucionService
                     $idRecepA = (int) self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
                 }
 
+                $ticketLote = TicketBalanzaData::get_activo_lote($idLote);
                 $creaciones[] = [
                     'letra' => self::letraPara($countExistentes),
                     'idRecepcion' => $idRecepA,
-                    'idTicket' => $lote->id_ticket_balanza,
+                    'idTicketReasignar' => $ticketLote ? (int) $ticketLote->id : null,
                 ];
 
                 $idRecepB = (int) self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
                 $creaciones[] = [
                     'letra' => self::letraPara($countExistentes + 1),
                     'idRecepcion' => $idRecepB,
-                    'idTicket' => null,
+                    'idTicketReasignar' => null,
                 ];
             } else {
                 $recepcionInput = $data['recepcion'] ?? [];
@@ -644,7 +630,7 @@ class ValidacionDistribucionService
                 $creaciones[] = [
                     'letra' => self::letraPara($countExistentes),
                     'idRecepcion' => $idRecep,
-                    'idTicket' => null,
+                    'idTicketReasignar' => null,
                 ];
             }
 
@@ -665,7 +651,6 @@ class ValidacionDistribucionService
             foreach ($creaciones as $c) {
                 $idPart = ValidacionDistribucionData::insert_particion([
                     'id_lote_mineral' => $idLote,
-                    'id_ticket_balanza' => $c['idTicket'],
                     'id_recepcion_unidad' => $c['idRecepcion'],
                     'correlativo' => $lote->correlativo.'-'.$c['letra'],
                     'particion' => $c['letra'],
@@ -676,6 +661,9 @@ class ValidacionDistribucionService
                     'peso_neto' => $pesoNeto,
                     'estado' => $estadoPart->value,
                 ]);
+                if (! empty($c['idTicketReasignar'])) {
+                    TicketBalanzaData::reasignar_ticket_a_particion((int) $c['idTicketReasignar'], $idPart);
+                }
                 $idsCreadas[] = $idPart;
             }
 
@@ -853,8 +841,10 @@ class ValidacionDistribucionService
     /**
      * Genera un TicketBalanza nuevo y devuelve su id.
      */
-    private static function crearTicketBalanza(): int
-    {
+    private static function crearTicketBalanza(
+        ?int $idLoteMineral = null,
+        ?int $idParticionLoteMineral = null
+    ): int {
         $ticketData = CorrelativoHelper::generar(
             tabla: 'ticket_balanza',
             prefijo: '',
@@ -865,11 +855,19 @@ class ValidacionDistribucionService
             incluirPrefijo: false,
         );
 
-        return ValidacionDistribucionData::insert_ticket_balanza([
+        $values = [
             'correlativo' => $ticketData['correlativo'],
             'numero_correlativo' => $ticketData['numero_correlativo'],
+            'id_lote_mineral' => $idLoteMineral,
+            'id_particion_lote_mineral' => $idParticionLoteMineral,
             'created_at' => now(),
-        ]);
+        ];
+
+        if (ValidacionDistribucionData::has_column_ticket_esta_anulado()) {
+            $values['esta_anulado'] = 0;
+        }
+
+        return ValidacionDistribucionData::insert_ticket_balanza($values);
     }
 
     /**
@@ -883,15 +881,14 @@ class ValidacionDistribucionService
         if (! $particion) {
             return self::errorResponse('No se encontró la partición.', 404);
         }
-        if ($particion->id_ticket_balanza !== null) {
+        if (TicketBalanzaData::exists_activo_particion($idParticion)) {
             return self::errorResponse('La partición ya tiene un ticket de balanza asignado.', 422);
         }
 
         try {
             DB::transaction(function () use ($idParticion, $data): void {
-                $ticketId = self::crearTicketBalanza();
+                self::crearTicketBalanza(idParticionLoteMineral: $idParticion);
                 ValidacionDistribucionData::update_particion_fields($idParticion, [
-                    'id_ticket_balanza' => $ticketId,
                     'peso_inicial' => (float) $data['peso_inicial'],
                     'fecha_hora_peso_inicial' => date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_inicial'])),
                 ]);
@@ -1227,8 +1224,8 @@ class ValidacionDistribucionService
                     'fecha_hora_validacion' => $now,
                 ];
 
-                if ($particion->id_ticket_balanza === null) {
-                    $updateFields['id_ticket_balanza'] = self::crearTicketBalanza();
+                if (! TicketBalanzaData::exists_activo_particion($idParticion)) {
+                    self::crearTicketBalanza(idParticionLoteMineral: $idParticion);
                 }
 
                 $hasBloqueadoCol = ValidacionDistribucionData::has_column_es_bloqueado();
@@ -1282,10 +1279,7 @@ class ValidacionDistribucionService
                 if (! empty($idParticiones)) {
                     $partSinTicket = ValidacionDistribucionData::get_ids_particiones_sin_ticket($idParticiones);
                     foreach ($partSinTicket as $idPart) {
-                        $newTicketId = self::crearTicketBalanza();
-                        ValidacionDistribucionData::update_particion_fields($idPart, [
-                            'id_ticket_balanza' => $newTicketId,
-                        ]);
+                        self::crearTicketBalanza(idParticionLoteMineral: (int) $idPart);
                     }
 
                     ValidacionDistribucionData::marcar_particiones_validadas($idParticiones, $idEmpleado, $now);
@@ -1356,10 +1350,7 @@ class ValidacionDistribucionService
                     if (! empty($idParticiones)) {
                         $partSinTicket = ValidacionDistribucionData::get_ids_particiones_sin_ticket($idParticiones);
                         foreach ($partSinTicket as $idPart) {
-                            $newTicketId = self::crearTicketBalanza();
-                            ValidacionDistribucionData::update_particion_fields($idPart, [
-                                'id_ticket_balanza' => $newTicketId,
-                            ]);
+                            $newTicketId = self::crearTicketBalanza(idParticionLoteMineral: (int) $idPart);
                             $ticketsAsignados[$idPart] = ValidacionDistribucionData::get_ticket_correlativo($newTicketId);
                         }
 

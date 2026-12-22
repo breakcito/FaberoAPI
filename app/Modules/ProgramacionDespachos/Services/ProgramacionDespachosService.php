@@ -2,6 +2,7 @@
 
 namespace App\Modules\ProgramacionDespachos\Services;
 
+use App\Data\TicketBalanzaData;
 use App\Modules\ProgramacionDespachos\Data\ProgramacionDespachosData;
 use App\Modules\RecepcionUnidades\Data\RecepcionUnidadesData;
 use App\Modules\RecepcionUnidades\Services\UnidadesParaPesarNotifier;
@@ -883,9 +884,10 @@ class ProgramacionDespachosService
                     throw new \RuntimeException('El peso tara debe ser menor que el peso bruto.');
                 }
 
-                $idTicket = $detalle['id_ticket_balanza'] !== null ? (int) $detalle['id_ticket_balanza'] : null;
+                $ticketActivo = TicketBalanzaData::get_activo_distribucion_detalle($idDetalle);
+                $idTicket = $ticketActivo ? (int) $ticketActivo->id : null;
                 if (! $idTicket) {
-                    $ticket = ProgramacionDespachosData::generar_ticket_balanza();
+                    $ticket = ProgramacionDespachosData::generar_ticket_balanza($idDetalle);
                     $idTicket = $ticket['id'];
                 }
 
@@ -895,7 +897,6 @@ class ProgramacionDespachosService
 
                 ProgramacionDespachosData::update_detalle_pesaje(
                     $idDetalle,
-                    $idTicket,
                     $pesoTaraInput,
                     $pesoBrutoInput,
                     $pesoNetoLocal,

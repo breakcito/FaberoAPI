@@ -14,8 +14,8 @@ class LoteMineral extends Model
         'id_recepcion_unidad',
         // proveedor minero del lote
         'id_proveedor_minero',
-        //
-        'id_ticket_balanza',
+        // cliente asignado al lote cuando el tipo de ingreso es Otros Servicios
+        'id_cliente',
         //
         'id_empresa', // la misma empresa siempre, la del id 1, es la empresa de fabero
         //

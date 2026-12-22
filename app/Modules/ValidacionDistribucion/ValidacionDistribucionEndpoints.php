@@ -7,6 +7,7 @@ Route::middleware('auth.jwt.custom')->group(function () {
     Route::prefix('validacion-distribucion')->controller(ValidacionDistribucionController::class)->group(function () {
         Route::get('/lotes-pendientes', 'get_lotes_pendientes');
         Route::post('/lotes/validar', 'validar_lotes');
+        Route::get('/tickets/verificar-disponibilidad', 'verificar_disponibilidad_ticket');
 
         Route::get('/lotes/{idLote}', 'get_lote_detalle');
         Route::put('/lotes/{idLote}', 'update_lote');

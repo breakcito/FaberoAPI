@@ -220,7 +220,7 @@ class LotesMineralDisponiblesData
             NULL AS id_particion_lote_mineral,
             lm.id_recepcion_unidad,
             lm.id_recepcion_unidad AS id_recepcion_unidad_padre,
-            lm.id_ticket_balanza,
+            tb.id AS id_ticket_balanza,
             tb.correlativo AS ticket_correlativo,
             lm.id_proveedor_minero,
             lm.correlativo,
@@ -248,7 +248,7 @@ class LotesMineralDisponiblesData
                   AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo)
             ) AS en_guia
         FROM lote_mineral lm
-        LEFT JOIN ticket_balanza tb ON tb.id = lm.id_ticket_balanza
+        '.TicketBalanzaData::join_activo_lote('lm.id', 'tb').'
         INNER JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
         INNER JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
@@ -325,7 +325,7 @@ class LotesMineralDisponiblesData
             -- NULL (la unidad original quedó en su partición A), por eso se
             -- resuelve con la misma regla que el resto del backend.
             unp.id_unidad_resuelta AS id_recepcion_unidad_padre,
-            plm.id_ticket_balanza,
+            tb.id AS id_ticket_balanza,
             tb.correlativo AS ticket_correlativo,
             lm.id_proveedor_minero,
             plm.correlativo,
@@ -352,7 +352,7 @@ class LotesMineralDisponiblesData
                   AND (gpt.estado IS NULL OR gpt.estado = :estado_guia_activo)
             ) AS en_guia
         FROM particion_lote_mineral plm
-        LEFT JOIN ticket_balanza tb ON tb.id = plm.id_ticket_balanza
+        '.TicketBalanzaData::join_activo_particion('plm.id', 'tb').'
         INNER JOIN lote_mineral lm ON lm.id = plm.id_lote_mineral
         '.self::join_unidad_particion_resuelta('plm', 'unp').'
         -- `ru` es la UNIDAD RESUELTA de la partición: de ella salen el
