@@ -910,49 +910,53 @@ class RecepcionMineralService
             }
         }
 
-        // Evidencias: manejar existentes y agregar nuevas
-        $evidenciasGuardadas = [];
-        if (array_key_exists('evidencias_existentes', $data)) {
-            $evidenciasGuardadas = is_array($data['evidencias_existentes'])
-                ? $data['evidencias_existentes']
-                : (json_decode($data['evidencias_existentes'], true) ?? []);
-        } else {
-            $evidenciasGuardadas = $lote->evidencias ?? [];
-        }
-
-        if (! empty($archivos)) {
-            $nuevosArchivos = ArchivoHelper::guardarArchivos('lotes', $archivos);
-            $evidenciasGuardadas = array_merge($evidenciasGuardadas, $nuevosArchivos);
-        }
-
-        // Comparar evidencias
-        $vAntEvidencias = $lote->evidencias ?? [];
-        if (! is_array($vAntEvidencias)) {
-            $vAntEvidencias = json_decode($vAntEvidencias, true) ?? [];
-        }
-        $nombresAnt = [];
-        foreach ($vAntEvidencias as $e) {
-            if (isset($e['nombre_original'])) {
-                $nombresAnt[] = $e['nombre_original'];
+        // Evidencias: solo tocar si se enviaron explícitamente para no destruir
+        // la estructura `{ peso_inicial, peso_final }` gestionada por etapa.
+        $tocarEvidencias = array_key_exists('evidencias_existentes', $data) || ! empty($archivos);
+        $evidenciasGuardadas = null;
+        if ($tocarEvidencias) {
+            if (array_key_exists('evidencias_existentes', $data)) {
+                $evidenciasGuardadas = is_array($data['evidencias_existentes'])
+                    ? $data['evidencias_existentes']
+                    : (json_decode($data['evidencias_existentes'], true) ?? []);
+            } else {
+                $evidenciasGuardadas = $lote->evidencias ?? [];
             }
-        }
-        $nombresNue = [];
-        foreach ($evidenciasGuardadas as $e) {
-            if (isset($e['nombre_original'])) {
-                $nombresNue[] = $e['nombre_original'];
+
+            if (! empty($archivos)) {
+                $nuevosArchivos = ArchivoHelper::guardarArchivos('lotes', $archivos);
+                $evidenciasGuardadas = array_merge($evidenciasGuardadas, $nuevosArchivos);
             }
-        }
 
-        sort($nombresAnt);
-        sort($nombresNue);
+            // Comparar evidencias
+            $vAntEvidencias = $lote->evidencias ?? [];
+            if (! is_array($vAntEvidencias)) {
+                $vAntEvidencias = json_decode($vAntEvidencias, true) ?? [];
+            }
+            $nombresAnt = [];
+            foreach ($vAntEvidencias as $e) {
+                if (isset($e['nombre_original'])) {
+                    $nombresAnt[] = $e['nombre_original'];
+                }
+            }
+            $nombresNue = [];
+            foreach ($evidenciasGuardadas as $e) {
+                if (isset($e['nombre_original'])) {
+                    $nombresNue[] = $e['nombre_original'];
+                }
+            }
 
-        if ($nombresAnt !== $nombresNue) {
-            $cambios[] = [
-                'campo_bd' => 'evidencias',
-                'campo' => 'Evidencias',
-                'valor_anterior' => ! empty($nombresAnt) ? implode(', ', $nombresAnt) : '— (sin evidencias)',
-                'valor_nuevo' => ! empty($nombresNue) ? implode(', ', $nombresNue) : '— (sin evidencias)',
-            ];
+            sort($nombresAnt);
+            sort($nombresNue);
+
+            if ($nombresAnt !== $nombresNue) {
+                $cambios[] = [
+                    'campo_bd' => 'evidencias',
+                    'campo' => 'Evidencias',
+                    'valor_anterior' => ! empty($nombresAnt) ? implode(', ', $nombresAnt) : '— (sin evidencias)',
+                    'valor_nuevo' => ! empty($nombresNue) ? implode(', ', $nombresNue) : '— (sin evidencias)',
+                ];
+            }
         }
 
         // 3. Registrar auditoría si hubo algún cambio
@@ -993,7 +997,9 @@ class RecepcionMineralService
             }
         }
 
-        $lote->evidencias = $evidenciasGuardadas;
+        if ($tocarEvidencias) {
+            $lote->evidencias = $evidenciasGuardadas;
+        }
         $lote->save();
 
         // Transporte: se persiste en la unidad que pesó el lote.
