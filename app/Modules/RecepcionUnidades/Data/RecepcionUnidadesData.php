@@ -1833,18 +1833,70 @@ class RecepcionUnidadesData
     }
 
     /**
-     * Obtener toda la información estructurada para el Ticket de Ingreso de Vehículos con Carga.
-     * Lee exclusivamente de `guia`, `despacho` (`ru.id_despacho`) y `cliente`.
+     * Formatear un punto de guía (`punto_guia`) con su ubigeo si existe.
      */
-    public static function get_ticket_ingreso_info(int $idRecepcionUnidad, ?int $idGuia = null, ?int $idProveedor = null): ?array
+    private static function formatear_punto_guia(?int $idPuntoGuia): ?string
     {
+        if ($idPuntoGuia === null || $idPuntoGuia <= 0) {
+            return null;
+        }
+
+        $pt = DB::table('punto_guia AS pg')
+            ->leftJoin('departamento AS dep', 'dep.id', '=', 'pg.id_departamento')
+            ->leftJoin('provincia AS prv', 'prv.id', '=', 'pg.id_provincia')
+            ->leftJoin('distrito AS dis', 'dis.id', '=', 'pg.id_distrito')
+            ->where('pg.id', $idPuntoGuia)
+            ->select([
+                'pg.direccion',
+                'dep.nombre AS departamento',
+                'prv.nombre AS provincia',
+                'dis.nombre AS distrito',
+            ])
+            ->first();
+
+        if (! $pt) {
+            return null;
+        }
+
+        $partes = array_values(array_filter([
+            trim((string) ($pt->direccion ?? '')),
+            trim((string) ($pt->distrito ?? '')),
+            trim((string) ($pt->provincia ?? '')),
+            trim((string) ($pt->departamento ?? '')),
+        ], static fn (string $v): bool => $v !== ''));
+
+        return ! empty($partes) ? implode(' - ', $partes) : null;
+    }
+
+    /**
+     * Obtener toda la información estructurada para el Ticket de Ingreso de Vehículos con Carga.
+     * Soporta Recepción de Mineral (proveedores), Otros Servicios (clientes) y Despacho de Mineral.
+     */
+    public static function get_ticket_ingreso_info(
+        int $idRecepcionUnidad,
+        ?int $idGuia = null,
+        ?int $idProveedor = null,
+        ?int $idCliente = null,
+    ): ?array {
         $ticket = self::asegurar_ticket_recepcion_unidad($idRecepcionUnidad);
         if (! $ticket) {
             return null;
         }
 
+        $recepcionMeta = DB::table('recepcion_unidad')
+            ->select(['id', 'tipo_ingreso', 'id_despacho'])
+            ->where('id', $idRecepcionUnidad)
+            ->first();
+        if (! $recepcionMeta) {
+            return null;
+        }
+
+        $tipoIngreso = (string) ($recepcionMeta->tipo_ingreso ?? '');
+        $esDespacho = $tipoIngreso === 'Despacho de Mineral';
+        $esOtrosServicios = $tipoIngreso === 'Otros Servicios';
+
         $guia = null;
-        if ($idGuia !== null) {
+        if ($idGuia !== null && $idGuia > 0) {
             $guia = DB::table('guia')
                 ->where('id', $idGuia)
                 ->where('estado', EstadoBase::Activo->value)
@@ -1852,40 +1904,52 @@ class RecepcionUnidadesData
         }
 
         $idProveedorTicket = null;
-        if ($idProveedor !== null) {
-            $idProveedorTicket = $idProveedor;
+        $idClienteTicket = null;
 
-            if ($guia !== null && isset($guia->id_proveedor_emisor) && $guia->id_proveedor_emisor !== null) {
-                $idProveedorTicket = (int) $guia->id_proveedor_emisor;
+        if ($esDespacho) {
+            if ($idCliente !== null && $idCliente > 0) {
+                $idClienteTicket = $idCliente;
+            } elseif ($guia !== null && ! empty($guia->id_cliente_emisor)) {
+                $idClienteTicket = (int) $guia->id_cliente_emisor;
             }
-        }
-
-        $proveedoresCarga = LotesMineralDisponiblesData::get_proveedores_carga_unidad($idRecepcionUnidad);
-
-        $proveedorTicket = null;
-        if ($idProveedorTicket !== null) {
-            foreach ($proveedoresCarga as $proveedor) {
-                if ((int) $proveedor['id_proveedor'] === $idProveedorTicket) {
-                    $proveedorTicket = $proveedor;
-                    break;
-                }
-            }
-
-            if ($proveedorTicket === null) {
-                return null;
+        } elseif ($esOtrosServicios || ($guia !== null && ($guia->emisor ?? '') === 'Cliente')) {
+            if ($idCliente !== null && $idCliente > 0) {
+                $idClienteTicket = $idCliente;
+            } elseif ($guia !== null && ! empty($guia->id_cliente_emisor)) {
+                $idClienteTicket = (int) $guia->id_cliente_emisor;
+            } else {
+                $clientesPuente = self::get_clientes_recepcion($idRecepcionUnidad);
+                $idClienteTicket = isset($clientesPuente[0]['id_cliente'])
+                    ? (int) $clientesPuente[0]['id_cliente']
+                    : null;
             }
         } else {
-            $proveedoresPuente = self::get_proveedores_recepcion($idRecepcionUnidad);
-            $proveedorTicket = $proveedoresPuente[0] ?? ($proveedoresCarga[0] ?? null);
+            if ($idProveedor !== null && $idProveedor > 0) {
+                $idProveedorTicket = $idProveedor;
+            }
+            if ($guia !== null && ! empty($guia->id_proveedor_emisor)) {
+                $idProveedorTicket = (int) $guia->id_proveedor_emisor;
+            }
+
+            if ($idProveedorTicket === null) {
+                $proveedoresCarga = LotesMineralDisponiblesData::get_proveedores_carga_unidad($idRecepcionUnidad);
+                $proveedoresPuente = self::get_proveedores_recepcion($idRecepcionUnidad);
+                $primero = $proveedoresPuente[0] ?? ($proveedoresCarga[0] ?? null);
+                $idProveedorTicket = $primero !== null ? (int) $primero['id_proveedor'] : null;
+            }
         }
 
         $idEmpresaFabero = self::get_id_empresa_fabero() ?? 0;
 
         $params = [
             'id' => $idRecepcionUnidad,
-            'id_proveedor_ps' => $proveedorTicket !== null ? (int) $proveedorTicket['id_proveedor'] : null,
+            'id_proveedor_ps' => $idProveedorTicket,
+            'id_cliente_tk' => $idClienteTicket,
             'id_empresa_fabero' => $idEmpresaFabero,
         ];
+
+        $idConcesionGuia = ($guia !== null && ! empty($guia->id_concesion)) ? (int) $guia->id_concesion : null;
+        $params['id_concesion_guia'] = $idConcesionGuia;
 
         if ($idProveedorTicket !== null) {
             $params['id_proveedor_lm'] = $idProveedorTicket;
@@ -1909,6 +1973,7 @@ class RecepcionUnidadesData
                 ru.id                                AS recepcion_id,
                 ru.tipo_ingreso                      AS tipo_ingreso,
                 ru.id_despacho                       AS id_despacho,
+                desp.id_punto_destino                AS despacho_id_punto_destino,
                 ru.id_ticket_recepcion_unidades      AS id_ticket_recepcion_unidades,
                 tru.correlativo                      AS ticket_correlativo,
                 tru.numero_correlativo               AS ticket_numero_correlativo,
@@ -1920,7 +1985,7 @@ class RecepcionUnidadesData
 
                 pr.id                                AS id_proveedor,
                 pr.razon_social                      AS proveedor_razon_social,
-                pr.ruc                               AS proveedor_ruc,
+                COALESCE(NULLIF(pr.ruc, ''), NULLIF(pr.dni, '')) AS proveedor_ruc,
                 pr.direccion                         AS proveedor_direccion,
 
                 cns_origen.nombre                    AS concesion_nombre,
@@ -1958,7 +2023,7 @@ class RecepcionUnidadesData
             LEFT JOIN conductor c ON c.id = ru.id_conductor
             LEFT JOIN proveedor pr ON pr.id = :id_proveedor_ps
             LEFT JOIN despacho desp ON desp.id = ru.id_despacho
-            LEFT JOIN cliente cl ON cl.id = desp.id_cliente
+            LEFT JOIN cliente cl ON cl.id = COALESCE(:id_cliente_tk, desp.id_cliente)
             LEFT JOIN empresa emp_fabero ON emp_fabero.id = :id_empresa_fabero
             LEFT JOIN (
                 SELECT
@@ -1974,7 +2039,7 @@ class RecepcionUnidadesData
                 FROM concesion_proveedor
                 GROUP BY id_proveedor
             ) cp_min ON cp_min.id_proveedor = pr.id
-            LEFT JOIN concesion cns_origen ON cns_origen.id = cp_min.min_concesion_id
+            LEFT JOIN concesion cns_origen ON cns_origen.id = COALESCE(:id_concesion_guia, cp_min.min_concesion_id)
             LEFT JOIN departamento dep_cori ON dep_cori.id = cns_origen.id_departamento
             LEFT JOIN provincia prv_cori ON prv_cori.id = cns_origen.id_provincia
             LEFT JOIN distrito dis_cori ON dis_cori.id = cns_origen.id_distrito
@@ -1991,13 +2056,19 @@ class RecepcionUnidadesData
             return null;
         }
 
-        $guiasEntrada = self::get_guias($idRecepcionUnidad, 'Entrada');
-        $guiaPrincipal = self::guia_principal($guiasEntrada, $row->id_proveedor !== null ? (int) $row->id_proveedor : null);
-        $row->guia_remitente = $guiaPrincipal['guia_remitente'] ?? null;
-        $row->guia_transportista = $guiaPrincipal['guia_transportista'] ?? null;
-
-        if ($idGuia === null) {
-            if ($idProveedorTicket !== null) {
+        if ($guia === null) {
+            if ($esDespacho) {
+                $guiasSalida = self::get_guias_recepcion($idRecepcionUnidad, 'Salida');
+                $guiasEntrada = self::get_guias_recepcion($idRecepcionUnidad, 'Entrada');
+                $guia = $guiasSalida[0] ?? ($guiasEntrada[0] ?? null);
+            } elseif ($esOtrosServicios && $idClienteTicket !== null) {
+                foreach (self::get_guias_recepcion($idRecepcionUnidad, 'Entrada') as $gItem) {
+                    if ((int) ($gItem->id_cliente_emisor ?? 0) === $idClienteTicket) {
+                        $guia = $gItem;
+                        break;
+                    }
+                }
+            } elseif ($idProveedorTicket !== null) {
                 $guia = self::primera_guia_de_proveedor($idRecepcionUnidad, $idProveedorTicket);
             } else {
                 $guiasUnidad = self::get_guias_recepcion($idRecepcionUnidad, 'Entrada');
@@ -2005,20 +2076,231 @@ class RecepcionUnidadesData
             }
         }
 
-        return self::hydrate_ticket_ingreso($row, $guia);
+        $row->guia_remitente = $guia !== null ? ($guia->guia_remitente ?? null) : null;
+        $row->guia_transportista = $guia !== null ? ($guia->guia_transportista ?? null) : null;
+
+        $idPuntoOrigen = ($guia !== null && ! empty($guia->id_punto_origen))
+            ? (int) $guia->id_punto_origen
+            : null;
+        $idPuntoDestino = ($guia !== null && ! empty($guia->id_punto_destino))
+            ? (int) $guia->id_punto_destino
+            : (! empty($row->despacho_id_punto_destino) ? (int) $row->despacho_id_punto_destino : null);
+
+        $puntoOrigenTexto = self::formatear_punto_guia($idPuntoOrigen);
+        $puntoDestinoTexto = self::formatear_punto_guia($idPuntoDestino);
+
+        // Peso vehicular total en Kg con fallback desde lotes/particiones/distribuciones reales.
+        $pesoVehicularFallbackKg = 0.0;
+        if ($guia !== null && ! empty($guia->id)) {
+            $sumGuia = DB::selectOne('
+                SELECT COALESCE(SUM(COALESCE(plm.peso_neto, lm.peso_neto, 0)), 0) AS total_kg
+                FROM lote_guia lg
+                LEFT JOIN lote_mineral lm ON lm.id = lg.id_lote_mineral
+                LEFT JOIN particion_lote_mineral plm ON plm.id = lg.id_particion_lote_mineral
+                WHERE lg.id_guia = :id_guia
+            ', ['id_guia' => (int) $guia->id]);
+            $pesoVehicularFallbackKg = (float) ($sumGuia->total_kg ?? 0);
+        }
+
+        if ($pesoVehicularFallbackKg <= 0) {
+            if ($esDespacho) {
+                $sumDesp = DB::table('distribucion_detalle')
+                    ->where('id_recepcion_unidad', $idRecepcionUnidad)
+                    ->sum('peso_neto');
+                $pesoVehicularFallbackKg = (float) $sumDesp;
+            } else {
+                $qLotes = DB::table('lote_mineral')
+                    ->where('id_recepcion_unidad', $idRecepcionUnidad)
+                    ->where(static function ($q) {
+                        $q->whereNull('estado')
+                            ->orWhere('estado', '!=', EstadoBase::Eliminado->value);
+                    });
+                if ($idProveedorTicket !== null) {
+                    $qLotes->where('id_proveedor_minero', $idProveedorTicket);
+                } elseif ($idClienteTicket !== null && Schema::hasColumn('lote_mineral', 'id_cliente')) {
+                    $qLotes->where('id_cliente', $idClienteTicket);
+                }
+
+                $qParts = DB::table('particion_lote_mineral AS plm')
+                    ->join('lote_mineral AS lm', 'lm.id', '=', 'plm.id_lote_mineral')
+                    ->where('plm.id_recepcion_unidad', $idRecepcionUnidad)
+                    ->where('plm.estado', EstadoBase::Activo->value);
+                if ($idProveedorTicket !== null) {
+                    $qParts->where('lm.id_proveedor_minero', $idProveedorTicket);
+                } elseif ($idClienteTicket !== null && Schema::hasColumn('lote_mineral', 'id_cliente')) {
+                    $qParts->where('lm.id_cliente', $idClienteTicket);
+                }
+
+                $pesoVehicularFallbackKg = (float) $qLotes->sum('peso_neto') + (float) $qParts->sum('plm.peso_neto');
+            }
+        }
+
+        return self::hydrate_ticket_ingreso(
+            $row,
+            $guia,
+            $puntoOrigenTexto,
+            $puntoDestinoTexto,
+            $pesoVehicularFallbackKg,
+        );
     }
 
     /**
      * Tickets de ingreso disponibles de una recepción de unidad.
+     * Soporta Recepción de Mineral (proveedores), Otros Servicios (clientes) y Despacho de Mineral.
      *
      * @return array<int, array<string, mixed>>
      */
     public static function get_tickets_ingreso(int $idRecepcionUnidad): array
     {
+        $recepcionMeta = DB::table('recepcion_unidad')
+            ->select(['id', 'tipo_ingreso', 'id_despacho'])
+            ->where('id', $idRecepcionUnidad)
+            ->first();
+
+        $tipoIngreso = (string) ($recepcionMeta->tipo_ingreso ?? '');
+
+        if ($tipoIngreso === 'Otros Servicios') {
+            $clientes = self::get_clientes_recepcion($idRecepcionUnidad);
+            $guiasEntrada = self::get_guias_recepcion($idRecepcionUnidad, 'Entrada');
+            $tickets = [];
+            $clientesIncluidos = [];
+
+            foreach ($clientes as $cli) {
+                $idCli = (int) $cli['id_cliente'];
+                $clientesIncluidos[$idCli] = true;
+                $guiasCli = array_values(array_filter(
+                    $guiasEntrada,
+                    static fn ($g): bool => (int) ($g->id_cliente_emisor ?? 0) === $idCli,
+                ));
+
+                if (! empty($guiasCli)) {
+                    foreach ($guiasCli as $g) {
+                        $tickets[] = [
+                            'id_proveedor' => 0,
+                            'id_cliente' => $idCli,
+                            'emisor' => 'Cliente',
+                            'razon_social' => (string) $cli['razon_social'],
+                            'ruc' => $cli['ruc'] !== null ? (string) $cli['ruc'] : null,
+                            'id_guia' => (int) $g->id,
+                            'id_guia_primer_tramo' => (int) $g->id,
+                            'guia_remitente' => self::guia_texto($g->guia_remitente ?? null),
+                            'guia_transportista' => self::guia_texto($g->guia_transportista ?? null),
+                            'peso_guia_remision' => (float) ($g->peso_guia_remision ?? 0),
+                            'peso_vehicular_total' => (float) ($g->peso_vehicular_total ?? 0),
+                            'con_no_conformidad' => (bool) ($g->con_no_conformidad ?? false),
+                        ];
+                    }
+                } else {
+                    $tickets[] = [
+                        'id_proveedor' => 0,
+                        'id_cliente' => $idCli,
+                        'emisor' => 'Cliente',
+                        'razon_social' => (string) $cli['razon_social'],
+                        'ruc' => $cli['ruc'] !== null ? (string) $cli['ruc'] : null,
+                        'id_guia' => null,
+                        'id_guia_primer_tramo' => null,
+                        'guia_remitente' => null,
+                        'guia_transportista' => null,
+                        'peso_guia_remision' => 0.0,
+                        'peso_vehicular_total' => 0.0,
+                        'con_no_conformidad' => false,
+                    ];
+                }
+            }
+
+            foreach ($guiasEntrada as $g) {
+                $idCli = (int) ($g->id_cliente_emisor ?? 0);
+                if ($idCli > 0 && isset($clientesIncluidos[$idCli])) {
+                    continue;
+                }
+                $cliRow = $idCli > 0 ? DB::table('cliente')->where('id', $idCli)->first() : null;
+                $tickets[] = [
+                    'id_proveedor' => 0,
+                    'id_cliente' => $idCli > 0 ? $idCli : null,
+                    'emisor' => 'Cliente',
+                    'razon_social' => (string) ($cliRow->razon_social ?? 'Cliente'),
+                    'ruc' => $cliRow !== null && ! empty($cliRow->ruc) ? (string) $cliRow->ruc : null,
+                    'id_guia' => (int) $g->id,
+                    'id_guia_primer_tramo' => (int) $g->id,
+                    'guia_remitente' => self::guia_texto($g->guia_remitente ?? null),
+                    'guia_transportista' => self::guia_texto($g->guia_transportista ?? null),
+                    'peso_guia_remision' => (float) ($g->peso_guia_remision ?? 0),
+                    'peso_vehicular_total' => (float) ($g->peso_vehicular_total ?? 0),
+                    'con_no_conformidad' => (bool) ($g->con_no_conformidad ?? false),
+                ];
+            }
+
+            return $tickets;
+        }
+
+        if ($tipoIngreso === 'Despacho de Mineral') {
+            $despCliente = null;
+            if (! empty($recepcionMeta->id_despacho)) {
+                $despCliente = DB::table('despacho AS d')
+                    ->leftJoin('cliente AS c', 'c.id', '=', 'd.id_cliente')
+                    ->where('d.id', (int) $recepcionMeta->id_despacho)
+                    ->select(['d.id_cliente', 'c.razon_social', 'c.ruc'])
+                    ->first();
+            }
+
+            $guias = self::get_guias_recepcion($idRecepcionUnidad, 'Salida');
+            if (empty($guias)) {
+                $guias = self::get_guias_recepcion($idRecepcionUnidad, 'Entrada');
+            }
+
+            if (! empty($guias)) {
+                $tickets = [];
+                foreach ($guias as $g) {
+                    $tickets[] = [
+                        'id_proveedor' => 0,
+                        'id_cliente' => $despCliente !== null && $despCliente->id_cliente !== null ? (int) $despCliente->id_cliente : null,
+                        'emisor' => 'Empresa',
+                        'razon_social' => (string) ($despCliente->razon_social ?? 'Despacho de Mineral'),
+                        'ruc' => $despCliente !== null && ! empty($despCliente->ruc) ? (string) $despCliente->ruc : null,
+                        'id_guia' => (int) $g->id,
+                        'id_guia_primer_tramo' => (int) $g->id,
+                        'guia_remitente' => self::guia_texto($g->guia_remitente ?? null),
+                        'guia_transportista' => self::guia_texto($g->guia_transportista ?? null),
+                        'peso_guia_remision' => (float) ($g->peso_guia_remision ?? 0),
+                        'peso_vehicular_total' => (float) ($g->peso_vehicular_total ?? 0),
+                        'con_no_conformidad' => (bool) ($g->con_no_conformidad ?? false),
+                    ];
+                }
+
+                return $tickets;
+            }
+
+            if ($despCliente !== null) {
+                return [[
+                    'id_proveedor' => 0,
+                    'id_cliente' => $despCliente->id_cliente !== null ? (int) $despCliente->id_cliente : null,
+                    'emisor' => 'Empresa',
+                    'razon_social' => (string) ($despCliente->razon_social ?? 'Despacho de Mineral'),
+                    'ruc' => ! empty($despCliente->ruc) ? (string) $despCliente->ruc : null,
+                    'id_guia' => null,
+                    'id_guia_primer_tramo' => null,
+                    'guia_remitente' => null,
+                    'guia_transportista' => null,
+                    'peso_guia_remision' => 0.0,
+                    'peso_vehicular_total' => 0.0,
+                    'con_no_conformidad' => false,
+                ]];
+            }
+
+            return [];
+        }
+
         $proveedores = LotesMineralDisponiblesData::get_proveedores_carga_unidad($idRecepcionUnidad);
         if (empty($proveedores)) {
             return [];
         }
+
+        $idsProv = array_values(array_unique(array_map(static fn ($p): int => (int) $p['id_proveedor'], $proveedores)));
+        $docsPorProv = DB::table('proveedor')
+            ->whereIn('id', $idsProv)
+            ->select(['id', DB::raw("COALESCE(NULLIF(ruc, ''), NULLIF(dni, '')) AS doc")])
+            ->pluck('doc', 'id')
+            ->all();
 
         $guiasUnidad = self::get_guias_recepcion($idRecepcionUnidad, 'Entrada');
         $guiasEntrada = self::get_guias($idRecepcionUnidad, 'Entrada');
@@ -2027,6 +2309,9 @@ class RecepcionUnidadesData
 
         foreach ($proveedores as $proveedor) {
             $idProveedor = (int) $proveedor['id_proveedor'];
+            $docProv = ! empty($docsPorProv[$idProveedor])
+                ? (string) $docsPorProv[$idProveedor]
+                : ($proveedor['ruc'] !== null ? (string) $proveedor['ruc'] : null);
 
             $guiasProveedor = [];
             foreach ($guiasUnidad as $guiaUnidad) {
@@ -2039,8 +2324,10 @@ class RecepcionUnidadesData
                 foreach ($guiasProveedor as $guia) {
                     $tickets[] = [
                         'id_proveedor' => $idProveedor,
+                        'id_cliente' => null,
+                        'emisor' => 'Proveedor',
                         'razon_social' => (string) $proveedor['razon_social'],
-                        'ruc' => $proveedor['ruc'] !== null ? (string) $proveedor['ruc'] : null,
+                        'ruc' => $docProv,
                         'id_guia' => (int) $guia->id,
                         'id_guia_primer_tramo' => (int) $guia->id,
                         'guia_remitente' => self::guia_texto($guia->guia_remitente ?? null),
@@ -2058,8 +2345,10 @@ class RecepcionUnidadesData
 
             $tickets[] = [
                 'id_proveedor' => $idProveedor,
+                'id_cliente' => null,
+                'emisor' => 'Proveedor',
                 'razon_social' => (string) $proveedor['razon_social'],
-                'ruc' => $proveedor['ruc'] !== null ? (string) $proveedor['ruc'] : null,
+                'ruc' => $docProv,
                 'id_guia' => $guiaLocal['id'] ?? null,
                 'id_guia_primer_tramo' => $guiaLocal['id'] ?? null,
                 'guia_remitente' => self::guia_texto($guiaLocal['guia_remitente'] ?? null),
@@ -2192,9 +2481,16 @@ class RecepcionUnidadesData
     /**
      * Convierte el row crudo al shape que requiere el PDF Ticket de Ingreso.
      */
-    private static function hydrate_ticket_ingreso(object $row, mixed $guia = null): array
-    {
+    private static function hydrate_ticket_ingreso(
+        object $row,
+        mixed $guia = null,
+        ?string $puntoOrigenTexto = null,
+        ?string $puntoDestinoTexto = null,
+        float $pesoVehicularFallbackKg = 0.0,
+    ): array {
         $esDespacho = ($row->tipo_ingreso === 'Despacho de Mineral');
+        $esOtrosServicios = ($row->tipo_ingreso === 'Otros Servicios')
+            || ($guia !== null && ($guia->emisor ?? '') === 'Cliente');
 
         $faberoSedeProductiva = self::strOrDash($row->fabero_sede_productiva ?? null);
         $faberoDomicilioFiscal = self::strOrDash($row->fabero_domicilio_fiscal ?? null);
@@ -2223,7 +2519,13 @@ class RecepcionUnidadesData
             $remitenteRazonSocial = $faberoRazonSocial;
             $remitenteRuc = $faberoRuc;
             $procedencia = $faberoSedeProductiva;
-            $destino = self::strOrDash($row->cliente_direccion ?? $row->cliente_razon_social ?? null);
+            $destino = self::strOrDash($puntoDestinoTexto ?? ($row->cliente_direccion ?? ($row->cliente_razon_social ?? null)));
+            $producto = 'MINERAL AURIFERO EN BRUTO SIN PROCESAR';
+        } elseif ($esOtrosServicios) {
+            $remitenteRazonSocial = self::strOrDash($row->cliente_razon_social ?? null);
+            $remitenteRuc = self::strOrDash($row->cliente_ruc ?? null);
+            $procedencia = self::strOrDash($puntoOrigenTexto ?? ($row->cliente_direccion ?? null));
+            $destino = $faberoSedeProductiva;
             $producto = 'MINERAL AURIFERO EN BRUTO SIN PROCESAR';
         } else {
             $remitenteRazonSocial = self::strOrDash($row->proveedor_razon_social ?? null);
@@ -2235,7 +2537,9 @@ class RecepcionUnidadesData
                 $row->concesion_departamento ?? null,
             ], fn ($p) => ! empty($p)));
 
-            if (! empty($row->concesion_nombre)) {
+            if ($puntoOrigenTexto !== null && $puntoOrigenTexto !== '') {
+                $procedencia = $puntoOrigenTexto;
+            } elseif (! empty($row->concesion_nombre)) {
                 $procedencia = 'CONCESION MINERA: '.$row->concesion_nombre;
                 if ($ubicacionConcesion !== '') {
                     $procedencia .= ' UBICADA EN '.$ubicacionConcesion;
@@ -2250,16 +2554,14 @@ class RecepcionUnidadesData
 
         $pesoGuiaTm = null;
         $pesoVehicularTotalTm = null;
+        $pVehKg = 0.0;
 
         if ($guia) {
             $pGuia = isset($guia->peso_guia_remision) ? (float) $guia->peso_guia_remision : 0.0;
-            $pVeh = isset($guia->peso_vehicular_total) ? (float) $guia->peso_vehicular_total : 0.0;
+            $pVehKg = isset($guia->peso_vehicular_total) ? (float) $guia->peso_vehicular_total : 0.0;
 
             if ($pGuia > 0) {
                 $pesoGuiaTm = $pGuia > 200 ? round($pGuia / 1000, 3) : round($pGuia, 3);
-            }
-            if ($pVeh > 0) {
-                $pesoVehicularTotalTm = $pVeh > 200 ? round($pVeh / 1000, 3) : round($pVeh, 3);
             }
 
             if (! empty($guia->guia_remitente)) {
@@ -2268,6 +2570,13 @@ class RecepcionUnidadesData
             if (! empty($guia->guia_transportista)) {
                 $row->guia_transportista = $guia->guia_transportista;
             }
+        }
+
+        if ($pVehKg <= 0 && $pesoVehicularFallbackKg > 0) {
+            $pVehKg = $pesoVehicularFallbackKg;
+        }
+        if ($pVehKg > 0) {
+            $pesoVehicularTotalTm = $pVehKg > 200 ? round($pVehKg / 1000, 3) : round($pVehKg, 3);
         }
 
         return [

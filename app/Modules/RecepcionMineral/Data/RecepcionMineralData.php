@@ -3,7 +3,6 @@
 namespace App\Modules\RecepcionMineral\Data;
 
 use App\Data\GuiasData;
-use App\Data\LotesMineralDisponiblesData;
 use App\Data\TicketBalanzaData;
 use App\Modules\RecepcionUnidades\Data\RecepcionUnidadesData;
 use App\Shared\Enums\_Generic\EstadoBase;
@@ -803,6 +802,13 @@ class RecepcionMineralData
     {
         $estadoPesado = EstadoPesaje::Pesado->value;
         $idSucursal = (int) $filters['id_sucursal'];
+        $hasIdCliente = Schema::hasColumn('lote_mineral', 'id_cliente');
+        $cliIdSelectA = $hasIdCliente ? 'lm.id_cliente' : 'NULL';
+        $cliNomSelectA = $hasIdCliente ? 'cli_a.razon_social' : 'NULL';
+        $cliJoinA = $hasIdCliente ? 'LEFT JOIN cliente cli_a ON cli_a.id = lm.id_cliente' : '';
+        $cliIdSelectC = $hasIdCliente ? 'lm.id_cliente' : 'NULL';
+        $cliNomSelectC = $hasIdCliente ? 'cli_c.razon_social' : 'NULL';
+        $cliJoinC = $hasIdCliente ? 'LEFT JOIN cliente cli_c ON cli_c.id = lm.id_cliente' : '';
 
         // ────────────────────────────────────────────────────────────────────
         // Bloque A: LOTE_RECEPCION (lote_mineral pesados al recibir mineral)
@@ -845,6 +851,7 @@ class RecepcionMineralData
             lm.peso_final                              AS peso_tara,
             lm.fecha_hora_peso_final                   AS fecha_hora_peso_tara,
             tb_a.id                                    AS id_ticket_balanza,
+            tb_a.correlativo                           AS ticket_correlativo,
             COALESCE(lm.fecha_hora_fin_particion, lm.created_at) AS fecha_pesaje,
 
             COALESCE(ru.tipo_ingreso, 'Recepción de Mineral') AS tipo_ingreso,
@@ -869,6 +876,12 @@ class RecepcionMineralData
 
             COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero) AS id_proveedor_minero_recepcion,
             pr.razon_social                            AS proveedor_nombre_recepcion,
+
+            {$cliIdSelectA}                            AS id_cliente,
+            {$cliNomSelectA}                           AS cliente_razon_social,
+
+            lm.id_empresa                              AS id_empresa,
+            emp_a.razon_social                         AS empresa_razon_social,
 
             pg.id                                      AS id_punto_origen,
             pg.direccion                               AS punto_origen_direccion,
@@ -900,6 +913,8 @@ class RecepcionMineralData
         LEFT JOIN tipo_vehiculo tv    ON tv.id = ru.id_tipo_vehiculo
         LEFT JOIN proveedor p        ON p.id = lm.id_proveedor_minero
         LEFT JOIN proveedor pr       ON pr.id = COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero)
+        {$cliJoinA}
+        LEFT JOIN empresa emp_a      ON emp_a.id = lm.id_empresa
         ".self::join_guia_entrada_lote('lm.id_recepcion_unidad', 'lm.id_proveedor_minero', 'ge_a')."
         LEFT JOIN punto_guia pg      ON pg.id = ge_a.id_punto_origen
         LEFT JOIN conductor c        ON c.id = ru.id_conductor
@@ -908,17 +923,16 @@ class RecepcionMineralData
         WHERE lm.id_recepcion_unidad IS NOT NULL
           AND ru.id_sucursal = :id_sucursal_a
           AND ru.estado_pesaje = :estado_pesaje_a
-          AND ru.tipo_ingreso = 'Recepción de Mineral'
+          AND (ru.es_recepcion_ficticia = 0 OR ru.es_recepcion_ficticia IS NULL)
+          AND ru.tipo_ingreso IN ('Recepción de Mineral', 'Otros Servicios')
           AND (lm.estado IS NULL OR lm.estado != 'Eliminado')
-          -- Un lote PADRE no aparece como fila: su mineral se ve en sus
-          -- particiones (bloque C), una fila por partición. Así el peso no
-          -- se cuenta dos veces y el resumen cuadra con las guías.
-          AND NOT EXISTS (
-              SELECT 1
-              FROM particion_lote_mineral pc
-              WHERE pc.id_lote_mineral = lm.id
-                AND pc.estado = 'Activo'
-          )
+          AND lm.peso_final IS NOT NULL
+          AND lm.peso_neto > 0
+          -- Un lote pesado completo en balanza SIEMPRE aparece aquí aunque
+          -- luego se haya dividido manualmente en Validación (documentario).
+          -- Solo se excluyen los lotes padre particionados desde balanza,
+          -- que se listan por cada partición real en el Bloque C.
+          AND (lm.particionado_desde_balanza = 0 OR lm.particionado_desde_balanza IS NULL)
         ";
 
         $paramsA = [
@@ -934,8 +948,9 @@ class RecepcionMineralData
             $sqlA .= ' AND DATE(lm.created_at) <= :fecha_fin_a';
             $paramsA['fecha_fin_a'] = $filters['fecha_fin'];
         }
-        if (! empty($filters['tipo_ingreso']) && $filters['tipo_ingreso'] === 'Despacho de Mineral') {
-            $sqlA .= ' AND 1=0'; // filtro excluye este bloque
+        if (! empty($filters['tipo_ingreso'])) {
+            $sqlA .= ' AND ru.tipo_ingreso = :tipo_ingreso_a';
+            $paramsA['tipo_ingreso_a'] = $filters['tipo_ingreso'];
         }
         if (! empty($filters['placa'])) {
             $sqlA .= ' AND v.placa = :placa_a';
@@ -993,6 +1008,7 @@ class RecepcionMineralData
             ddt.peso_tara                              AS peso_tara,
             ddt.fecha_hora_peso_tara                   AS fecha_hora_peso_tara,
             tb_b.id                                    AS id_ticket_balanza,
+            tb_b.correlativo                           AS ticket_correlativo,
             COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, ds.created_at) AS fecha_pesaje,
 
             ru.tipo_ingreso,
@@ -1017,6 +1033,12 @@ class RecepcionMineralData
 
             COALESCE(prp.id_proveedor_minero, lm_origen.id_proveedor_minero) AS id_proveedor_minero_recepcion,
             pr.razon_social                            AS proveedor_nombre_recepcion,
+
+            ds.id_cliente                              AS id_cliente,
+            cli_b.razon_social                         AS cliente_razon_social,
+
+            ds.id_empresa                              AS id_empresa,
+            emp_b.razon_social                         AS empresa_razon_social,
 
             pg_origen.id                               AS id_punto_origen,
             pg_origen.direccion                        AS punto_origen_direccion,
@@ -1051,6 +1073,8 @@ class RecepcionMineralData
         LEFT JOIN blending b_origen          ON b_origen.id = dd.id_blending
         LEFT JOIN proveedor p_origen         ON p_origen.id = lm_origen.id_proveedor_minero
         LEFT JOIN proveedor pr               ON pr.id = COALESCE(prp.id_proveedor_minero, lm_origen.id_proveedor_minero)
+        LEFT JOIN cliente cli_b              ON cli_b.id = ds.id_cliente
+        LEFT JOIN empresa emp_b              ON emp_b.id = ds.id_empresa
         ".self::join_guia_entrada_lote('lm_origen.id_recepcion_unidad', 'lm_origen.id_proveedor_minero', 'ge_b')."
         LEFT JOIN punto_guia pg_origen       ON pg_origen.id = ge_b.id_punto_origen
         LEFT JOIN conductor c                ON c.id = ru.id_conductor
@@ -1058,8 +1082,12 @@ class RecepcionMineralData
         ".TicketBalanzaData::join_activo_distribucion_detalle('ddt.id', 'tb_b')."
         WHERE ru.id_sucursal = :id_sucursal_b
           AND ru.estado_pesaje = :estado_pesaje_b
+          AND (ru.es_recepcion_ficticia = 0 OR ru.es_recepcion_ficticia IS NULL)
           AND ru.tipo_ingreso = 'Despacho de Mineral'
+          AND ddt.peso_tara_confirmado = 1
+          AND ddt.peso_bruto_confirmado = 1
           AND ddt.peso_neto IS NOT NULL
+          AND ddt.peso_neto > 0
           AND ds.es_anulado = 0
         ";
 
@@ -1076,7 +1104,7 @@ class RecepcionMineralData
             $sqlB .= ' AND DATE(COALESCE(ddt.fecha_hora_peso_bruto, ddt.fecha_hora_peso_tara, ds.created_at)) <= :fecha_fin_b';
             $paramsB['fecha_fin_b'] = $filters['fecha_fin'];
         }
-        if (! empty($filters['tipo_ingreso']) && $filters['tipo_ingreso'] === 'Recepción de Mineral') {
+        if (! empty($filters['tipo_ingreso']) && $filters['tipo_ingreso'] !== 'Despacho de Mineral') {
             $sqlB .= ' AND 1=0'; // filtro excluye este bloque
         }
         if (! empty($filters['placa'])) {
@@ -1140,6 +1168,7 @@ class RecepcionMineralData
             p.fecha_hora_peso_final                       AS fecha_hora_peso_tara,
 
             tb_c.id                                       AS id_ticket_balanza,
+            tb_c.correlativo                              AS ticket_correlativo,
             COALESCE(p.fecha_hora_peso_inicial, p.fecha_hora_peso_final, lm.created_at) AS fecha_pesaje,
 
             ru.tipo_ingreso,
@@ -1161,6 +1190,10 @@ class RecepcionMineralData
             prov.razon_social                             AS proveedor_razon_social,
             COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero) AS id_proveedor_minero_recepcion,
             pr.razon_social                               AS proveedor_nombre_recepcion,
+            {$cliIdSelectC}                               AS id_cliente,
+            {$cliNomSelectC}                              AS cliente_razon_social,
+            lm.id_empresa                                 AS id_empresa,
+            emp_c.razon_social                            AS empresa_razon_social,
             pg.id                                         AS id_punto_origen,
             pg.direccion                                  AS punto_origen_direccion,
             ru.id_conductor,
@@ -1184,21 +1217,16 @@ class RecepcionMineralData
                 AND pc.estado = 'Activo')                AS particiones_total
         FROM particion_lote_mineral p
         INNER JOIN lote_mineral lm  ON lm.id = p.id_lote_mineral
-        ".LotesMineralDisponiblesData::join_unidad_particion_resuelta('p', 'unp').'
-        -- La partición se atribuye a su UNIDAD RESUELTA: su propia recepción,
-        -- salvo que sea una copia exacta de la unidad del lote padre (mismo
-        -- vehículo y misma fecha de ingreso), en cuyo caso es el viaje del
-        -- padre. Es la misma regla que usa el catálogo de ítems de las guías,
-        -- de modo que el resumen y las guías muestran el mineral en la misma
-        -- unidad.
-        INNER JOIN recepcion_unidad ru ON ru.id = unp.id_unidad_resuelta
-        '.self::join_proveedor_principal('ru')."
+        INNER JOIN recepcion_unidad ru ON ru.id = p.id_recepcion_unidad
+        ".self::join_proveedor_principal('ru')."
         LEFT JOIN vehiculo v          ON v.id = ru.id_vehiculo
         LEFT JOIN vehiculo vc         ON vc.id = ru.id_vehiculo_carreta
         LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
         LEFT JOIN tipo_vehiculo tv    ON tv.id = ru.id_tipo_vehiculo
         LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
         LEFT JOIN proveedor pr        ON pr.id = COALESCE(prp.id_proveedor_minero, lm.id_proveedor_minero)
+        {$cliJoinC}
+        LEFT JOIN empresa emp_c       ON emp_c.id = lm.id_empresa
         ".self::join_guia_entrada_lote('COALESCE(p.id_recepcion_unidad, lm.id_recepcion_unidad)', 'lm.id_proveedor_minero', 'ge_c')."
         LEFT JOIN punto_guia pg       ON pg.id = ge_c.id_punto_origen
         LEFT JOIN conductor c         ON c.id = ru.id_conductor
@@ -1206,9 +1234,13 @@ class RecepcionMineralData
         ".TicketBalanzaData::join_activo_particion('p.id', 'tb_c')."
         WHERE p.estado = 'Activo'
           AND (lm.estado IS NULL OR lm.estado != 'Eliminado')
+          AND lm.particionado_desde_balanza = 1
+          AND p.peso_final IS NOT NULL
+          AND p.peso_neto > 0
           AND ru.id_sucursal = :id_sucursal_c
           AND ru.estado_pesaje = :estado_pesaje_c
-          AND ru.tipo_ingreso = 'Recepción de Mineral'
+          AND (ru.es_recepcion_ficticia = 0 OR ru.es_recepcion_ficticia IS NULL)
+          AND ru.tipo_ingreso IN ('Recepción de Mineral', 'Otros Servicios')
         ";
 
         $paramsC = [
@@ -1224,8 +1256,9 @@ class RecepcionMineralData
             $sqlC .= ' AND DATE(lm.created_at) <= :fecha_fin_c';
             $paramsC['fecha_fin_c'] = $filters['fecha_fin'];
         }
-        if (! empty($filters['tipo_ingreso']) && $filters['tipo_ingreso'] === 'Despacho de Mineral') {
-            $sqlC .= ' AND 1=0'; // filtro excluye este bloque
+        if (! empty($filters['tipo_ingreso'])) {
+            $sqlC .= ' AND ru.tipo_ingreso = :tipo_ingreso_c';
+            $paramsC['tipo_ingreso_c'] = $filters['tipo_ingreso'];
         }
         if (! empty($filters['placa'])) {
             $sqlC .= ' AND v.placa = :placa_c';
@@ -1279,6 +1312,10 @@ class RecepcionMineralData
             }
 
             // Casteos numéricos
+            $item->id_cliente = isset($item->id_cliente) && $item->id_cliente !== null ? (int) $item->id_cliente : null;
+            $item->cliente_razon_social = isset($item->cliente_razon_social) && $item->cliente_razon_social !== null ? (string) $item->cliente_razon_social : null;
+            $item->id_empresa = isset($item->id_empresa) && $item->id_empresa !== null ? (int) $item->id_empresa : null;
+            $item->empresa_razon_social = isset($item->empresa_razon_social) && $item->empresa_razon_social !== null ? (string) $item->empresa_razon_social : null;
             $item->id_punto_origen = $item->id_punto_origen !== null ? (int) $item->id_punto_origen : null;
             $item->esta_validado = isset($item->esta_validado) ? (bool) $item->esta_validado : false;
             $item->esta_valorizado = isset($item->esta_valorizado) ? (bool) $item->esta_valorizado : false;
@@ -1291,6 +1328,7 @@ class RecepcionMineralData
             $item->particiones_total = $item->particiones_total !== null ? (int) $item->particiones_total : null;
             $item->id_recepcion_unidad = (int) $item->id_recepcion_unidad;
             $item->id_ticket_balanza = $item->id_ticket_balanza !== null ? (int) $item->id_ticket_balanza : null;
+            $item->ticket_correlativo = isset($item->ticket_correlativo) && $item->ticket_correlativo !== null ? (string) $item->ticket_correlativo : null;
             $item->id_despacho = $item->id_despacho !== null ? (int) $item->id_despacho : null;
             $item->id_despacho_detalle = $item->id_despacho_detalle !== null ? (int) $item->id_despacho_detalle : null;
             $item->id_distribucion = null;
@@ -1406,7 +1444,9 @@ class RecepcionMineralData
         WHERE (
             -- Lote regular: tiene unidad y pertenece a la sucursal.
             (lm.id_recepcion_unidad IS NOT NULL
-             AND ru.id_sucursal = :id_sucursal)
+             AND ru.id_sucursal = :id_sucursal
+             AND ru.estado_pesaje = "Pesado"
+             AND (ru.es_recepcion_ficticia = 0 OR ru.es_recepcion_ficticia IS NULL))
             OR
             -- Lote padre particionado y finalizado: no tiene unidad directa,
             -- pero sus particiones hijas sí están en unidades de la sucursal.
@@ -1417,7 +1457,10 @@ class RecepcionMineralData
                  SELECT 1
                  FROM particion_lote_mineral p
                  INNER JOIN recepcion_unidad ru2 ON ru2.id = p.id_recepcion_unidad
-                 WHERE p.id_lote_mineral = lm.id AND ru2.id_sucursal = :id_sucursal_2
+                 WHERE p.id_lote_mineral = lm.id
+                   AND ru2.id_sucursal = :id_sucursal_2
+                   AND ru2.estado_pesaje = "Pesado"
+                   AND (ru2.es_recepcion_ficticia = 0 OR ru2.es_recepcion_ficticia IS NULL)
              ))
         )
           AND (lm.estado IS NULL OR lm.estado != "Eliminado")
@@ -1434,7 +1477,9 @@ class RecepcionMineralData
         FROM vehiculo v
         INNER JOIN recepcion_unidad ru ON ru.id_vehiculo = v.id
         WHERE ru.id_sucursal = :id_sucursal
-          AND ru.tipo_ingreso = "Recepción de Mineral"
+          AND ru.estado_pesaje = "Pesado"
+          AND (ru.es_recepcion_ficticia = 0 OR ru.es_recepcion_ficticia IS NULL)
+          AND ru.tipo_ingreso IN ("Recepción de Mineral", "Otros Servicios", "Despacho de Mineral")
         ORDER BY v.placa ASC;
         ';
         $vehiculos = DB::select($vehiculosSql, ['id_sucursal' => $idSucursal]);
@@ -2705,33 +2750,30 @@ class RecepcionMineralData
                 ->where('id_recepcion_unidad', $idRecepcionUnidad)
                 ->delete();
 
-            $guiasProv = DB::table('guia')
+            if ($hasClienteRecepcion) {
+                RecepcionUnidadesData::sync_clientes_recepcion($idRecepcionUnidad, $clientes);
+            }
+
+            $guiasEntradaQuery = DB::table('guia')
                 ->where('id_recepcion_unidad', $idRecepcionUnidad)
-                ->where('momento', 'Entrada')
-                ->where('emisor', 'Proveedor')
+                ->where('momento', 'Entrada');
+
+            if (! empty($clientes)) {
+                $guiasEntradaQuery->where(static function ($q) use ($clientes) {
+                    $q->whereNull('emisor')
+                        ->orWhere('emisor', '!=', 'Cliente')
+                        ->orWhereNull('id_cliente_emisor')
+                        ->orWhereNotIn('id_cliente_emisor', $clientes);
+                });
+            }
+
+            $guiasSobrantes = $guiasEntradaQuery
                 ->pluck('id')
                 ->map(static fn ($v): int => (int) $v)
                 ->all();
-            $eliminarGuiasEntrada($guiasProv);
+            $eliminarGuiasEntrada($guiasSobrantes);
 
             if (! empty($clientes)) {
-                if ($hasClienteRecepcion) {
-                    RecepcionUnidadesData::sync_clientes_recepcion($idRecepcionUnidad, $clientes);
-                }
-
-                $guiasCliSobrantes = DB::table('guia')
-                    ->where('id_recepcion_unidad', $idRecepcionUnidad)
-                    ->where('momento', 'Entrada')
-                    ->where('emisor', 'Cliente')
-                    ->where(static function ($q) use ($clientes) {
-                        $q->whereNull('id_cliente_emisor')
-                            ->orWhereNotIn('id_cliente_emisor', $clientes);
-                    })
-                    ->pluck('id')
-                    ->map(static fn ($v): int => (int) $v)
-                    ->all();
-                $eliminarGuiasEntrada($guiasCliSobrantes);
-
                 RecepcionUnidadesData::asegurar_guias_entidades(
                     $idRecepcionUnidad,
                     [],
@@ -2765,33 +2807,34 @@ class RecepcionMineralData
         }
 
         // Recepción de Mineral (o tipo null tratado como recepción)
-        if (! empty($proveedores)) {
-            RecepcionUnidadesData::sync_proveedores_recepcion($idRecepcionUnidad, $proveedores);
+        RecepcionUnidadesData::sync_proveedores_recepcion($idRecepcionUnidad, $proveedores);
 
-            if ($hasClienteRecepcion) {
-                DB::table('cliente_recepcion')
-                    ->where('id_recepcion_unidad', $idRecepcionUnidad)
-                    ->delete();
-            }
-
-            $guiasSobrantes = DB::table('guia')
+        if ($hasClienteRecepcion) {
+            DB::table('cliente_recepcion')
                 ->where('id_recepcion_unidad', $idRecepcionUnidad)
-                ->where('momento', 'Entrada')
-                ->where(static function ($q) use ($proveedores) {
-                    $q->where('emisor', 'Cliente')
-                        ->orWhere(static function ($q2) use ($proveedores) {
-                            $q2->where('emisor', 'Proveedor')
-                                ->where(static function ($q3) use ($proveedores) {
-                                    $q3->whereNull('id_proveedor_emisor')
-                                        ->orWhereNotIn('id_proveedor_emisor', $proveedores);
-                                });
-                        });
-                })
-                ->pluck('id')
-                ->map(static fn ($v): int => (int) $v)
-                ->all();
-            $eliminarGuiasEntrada($guiasSobrantes);
+                ->delete();
+        }
 
+        $guiasEntradaQuery = DB::table('guia')
+            ->where('id_recepcion_unidad', $idRecepcionUnidad)
+            ->where('momento', 'Entrada');
+
+        if (! empty($proveedores)) {
+            $guiasEntradaQuery->where(static function ($q) use ($proveedores) {
+                $q->whereNull('emisor')
+                    ->orWhere('emisor', '!=', 'Proveedor')
+                    ->orWhereNull('id_proveedor_emisor')
+                    ->orWhereNotIn('id_proveedor_emisor', $proveedores);
+            });
+        }
+
+        $guiasSobrantes = $guiasEntradaQuery
+            ->pluck('id')
+            ->map(static fn ($v): int => (int) $v)
+            ->all();
+        $eliminarGuiasEntrada($guiasSobrantes);
+
+        if (! empty($proveedores)) {
             RecepcionUnidadesData::asegurar_guias_entidades(
                 $idRecepcionUnidad,
                 $proveedores,

@@ -46,8 +46,9 @@ class RecepcionUnidadesController extends Controller
     {
         $idGuia = $request->query('id_guia') ? (int) $request->query('id_guia') : null;
         $idProveedor = $request->query('id_proveedor') ? (int) $request->query('id_proveedor') : null;
+        $idCliente = $request->query('id_cliente') ? (int) $request->query('id_cliente') : null;
 
-        return response()->json(RecepcionUnidadesService::get_ticket_ingreso($id, $idGuia, $idProveedor));
+        return response()->json(RecepcionUnidadesService::get_ticket_ingreso($id, $idGuia, $idProveedor, $idCliente));
     }
 
     /**

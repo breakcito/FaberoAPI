@@ -318,6 +318,42 @@ class RecepcionMineralController extends Controller
     }
 
     /**
+     * Eliminar el archivo en evidencias.peso_inicial o evidencias.peso_final de un lote.
+     */
+    public function eliminar_evidencia_peso_lote(Request $request, int $loteId): JsonResponse
+    {
+        $request->validate([
+            'etapa' => ['required', Rule::in(['peso_inicial', 'peso_final'])],
+        ]);
+
+        $result = RecepcionMineralService::eliminar_evidencia_peso_lote(
+            $loteId,
+            (string) $request->input('etapa'),
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
+     * Eliminar el archivo en evidencias.peso_inicial o evidencias.peso_final de una partición.
+     */
+    public function eliminar_evidencia_peso_particion(Request $request, int $idParticion): JsonResponse
+    {
+        $request->validate([
+            'etapa' => ['required', Rule::in(['peso_inicial', 'peso_final'])],
+        ]);
+
+        $result = RecepcionMineralService::eliminar_evidencia_peso_particion(
+            $idParticion,
+            (string) $request->input('etapa'),
+        );
+        $status = ($result['success'] ?? false) ? 200 : 422;
+
+        return response()->json($result, $status);
+    }
+
+    /**
      * Actualizar información de cabecera/guías de un lote desde el modal de Balanza.
      */
     public function actualizar_informacion_lote(Request $request, int $loteId): JsonResponse

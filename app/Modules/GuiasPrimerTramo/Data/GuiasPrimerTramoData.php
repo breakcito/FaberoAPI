@@ -41,6 +41,8 @@ class GuiasPrimerTramoData
             g.id_concesion,
             c.nombre AS concesion_nombre,
             ru.id_sucursal,
+            ru.id_ticket_recepcion_unidades,
+            tk.correlativo as codigo_ticket_ingreso,
             ru.tipo_ingreso AS recepcion_tipo_ingreso,
             suc.nombre AS sucursal_nombre,
             ru.id_conductor,
@@ -81,6 +83,7 @@ class GuiasPrimerTramoData
         LEFT JOIN vehiculo vc ON vc.id = ru.id_vehiculo_carreta
         LEFT JOIN punto_guia po ON po.id = g.id_punto_origen
         LEFT JOIN punto_guia pd ON pd.id = g.id_punto_destino
+        LEFT JOIN ticket_recepcion_unidades tk on tk.id = ru.id_ticket_recepcion_unidades
         ';
     }
 

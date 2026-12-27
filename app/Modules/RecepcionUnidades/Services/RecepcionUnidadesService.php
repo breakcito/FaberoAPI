@@ -152,9 +152,9 @@ class RecepcionUnidadesService
     /**
      * Obtener los datos estructurados para el Ticket de Ingreso de Vehículos con Carga.
      */
-    public static function get_ticket_ingreso(int $id, ?int $idGuia = null, ?int $idProveedor = null): array
+    public static function get_ticket_ingreso(int $id, ?int $idGuia = null, ?int $idProveedor = null, ?int $idCliente = null): array
     {
-        $ticketInfo = RecepcionUnidadesData::get_ticket_ingreso_info($id, $idGuia, $idProveedor);
+        $ticketInfo = RecepcionUnidadesData::get_ticket_ingreso_info($id, $idGuia, $idProveedor, $idCliente);
         if (! $ticketInfo) {
             return ApiResponse::error('No se encontró la recepción de unidad o no se pudo generar el ticket.', 404);
         }

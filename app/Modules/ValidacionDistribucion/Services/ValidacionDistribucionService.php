@@ -14,6 +14,7 @@ use App\Shared\Responses\_Generic\RES_CambiosLog;
 use App\Shared\Responses\ApiResponse;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ValidacionDistribucionService
 {
@@ -120,6 +121,9 @@ class ValidacionDistribucionService
                     return self::errorResponse($motivoBloqueo, 422);
                 }
 
+                $hasIdCliente = Schema::hasColumn('lote_mineral', 'id_cliente');
+                $esParticionadoBalanza = (bool) ($lote->particionado_desde_balanza ?? false);
+
                 $updateLote = [];
                 $cambios = [];
 
@@ -132,6 +136,9 @@ class ValidacionDistribucionService
                     'fecha_hora_peso_inicial' => ['label' => 'Fecha/hora peso inicial', 'type' => 'datetime'],
                     'fecha_hora_peso_final' => ['label' => 'Fecha/hora peso final', 'type' => 'datetime'],
                 ];
+                if ($hasIdCliente) {
+                    $camposLote['id_cliente'] = ['label' => 'Cliente', 'type' => 'int'];
+                }
 
                 foreach ($camposLote as $campo => $meta) {
                     if (! array_key_exists($campo, $data)) {
@@ -161,65 +168,83 @@ class ValidacionDistribucionService
                 $numContactoUpd = array_key_exists('numero_contacto', $data) && trim((string) $data['numero_contacto']) !== ''
                     ? trim((string) $data['numero_contacto'])
                     : null;
-                if (($idPuntoUpd !== null || $numContactoUpd !== null) && $lote->id_recepcion_unidad !== null) {
+                $guiaRemitenteUpd = array_key_exists('guia_remitente', $data) && trim((string) $data['guia_remitente']) !== ''
+                    ? trim((string) $data['guia_remitente'])
+                    : null;
+                $guiaTransportistaUpd = array_key_exists('guia_transportista', $data) && trim((string) $data['guia_transportista']) !== ''
+                    ? trim((string) $data['guia_transportista'])
+                    : null;
+
+                $recepActual = (! $esParticionadoBalanza && $lote->id_recepcion_unidad !== null)
+                    ? ValidacionDistribucionData::get_recepcion_for_update((int) $lote->id_recepcion_unidad)
+                    : null;
+
+                if (
+                    ! $esParticionadoBalanza
+                    && $recepActual !== null
+                    && ($idPuntoUpd !== null || $numContactoUpd !== null || $guiaRemitenteUpd !== null || $guiaTransportistaUpd !== null)
+                ) {
+                    $esOtrosServicios = ($recepActual->tipo_ingreso ?? null) === 'Otros Servicios';
                     $idProveedorEfectivo = array_key_exists('id_proveedor_minero', $updateLote)
                         ? $updateLote['id_proveedor_minero']
                         : ($lote->id_proveedor_minero !== null ? (int) $lote->id_proveedor_minero : null);
+                    $idClienteEfectivo = $hasIdCliente
+                        ? (array_key_exists('id_cliente', $updateLote)
+                            ? $updateLote['id_cliente']
+                            : (isset($lote->id_cliente) && $lote->id_cliente !== null ? (int) $lote->id_cliente : null))
+                        : null;
 
                     RecepcionMineralData::upsert_guia_entrada_progresiva([
                         'id_recepcion_unidad' => (int) $lote->id_recepcion_unidad,
                         'id_empleado_registro' => $idEmpleado,
-                        'emisor' => 'Proveedor',
-                        'id_proveedor_emisor' => $idProveedorEfectivo !== null ? (int) $idProveedorEfectivo : null,
-                        'id_cliente_emisor' => null,
+                        'emisor' => $esOtrosServicios ? 'Cliente' : 'Proveedor',
+                        'id_proveedor_emisor' => ! $esOtrosServicios && $idProveedorEfectivo !== null ? (int) $idProveedorEfectivo : null,
+                        'id_cliente_emisor' => $esOtrosServicios && $idClienteEfectivo !== null ? (int) $idClienteEfectivo : null,
                         'id_punto_origen' => $idPuntoUpd,
                         'numero_contacto' => $numContactoUpd,
-                        'guia_remitente' => null,
-                        'guia_transportista' => null,
+                        'guia_remitente' => $guiaRemitenteUpd,
+                        'guia_transportista' => $guiaTransportistaUpd,
                         'id_lote_mineral' => $idLote,
                     ]);
                 }
 
                 if (
-                    array_key_exists('recepcion', $data)
+                    ! $esParticionadoBalanza
+                    && array_key_exists('recepcion', $data)
                     && is_array($data['recepcion'])
-                    && $lote->id_recepcion_unidad !== null
+                    && $recepActual !== null
                 ) {
                     $idRecepcion = (int) $lote->id_recepcion_unidad;
-                    $recepActual = ValidacionDistribucionData::get_recepcion_for_update($idRecepcion);
+                    $recepInput = $data['recepcion'];
+                    $updateRecep = [];
+                    $camposRecep = [
+                        'id_empresa_transporte' => ['label' => 'Empresa de transporte', 'type' => 'int'],
+                        'id_vehiculo' => ['label' => 'Vehículo', 'type' => 'int'],
+                        'id_vehiculo_carreta' => ['label' => 'Vehículo carreta', 'type' => 'int'],
+                        'id_conductor' => ['label' => 'Conductor', 'type' => 'int'],
+                        'fecha_hora_ingreso' => ['label' => 'Fecha/hora ingreso', 'type' => 'datetime'],
+                    ];
 
-                    if ($recepActual) {
-                        $recepInput = $data['recepcion'];
-                        $updateRecep = [];
-                        $camposRecep = [
-                            'id_empresa_transporte' => ['label' => 'Empresa de transporte', 'type' => 'int'],
-                            'id_vehiculo' => ['label' => 'Vehículo', 'type' => 'int'],
-                            'id_vehiculo_carreta' => ['label' => 'Vehículo carreta', 'type' => 'int'],
-                            'id_conductor' => ['label' => 'Conductor', 'type' => 'int'],
-                            'fecha_hora_ingreso' => ['label' => 'Fecha/hora ingreso', 'type' => 'datetime'],
-                        ];
-
-                        foreach ($camposRecep as $campo => $meta) {
-                            if (! array_key_exists($campo, $recepInput)) {
-                                continue;
-                            }
-                            $valorNuevo = self::normalizarValor($recepInput[$campo], $meta['type']);
-                            $valorAnterior = self::normalizarValor($recepActual->{$campo} ?? null, $meta['type']);
-
-                            if ($valorNuevo !== $valorAnterior) {
-                                $updateRecep[$campo] = $valorNuevo;
-                                $cambios[] = [
-                                    'campo_bd' => 'recepcion_unidad.'.$campo,
-                                    'campo' => $meta['label'],
-                                    'valor_anterior' => $valorAnterior,
-                                    'valor_nuevo' => $valorNuevo,
-                                ];
-                            }
+                    foreach ($camposRecep as $campo => $meta) {
+                        if (! array_key_exists($campo, $recepInput)) {
+                            continue;
                         }
+                        $valorNuevo = self::normalizarValor($recepInput[$campo], $meta['type']);
+                        $valorAnterior = self::normalizarValor($recepActual->{$campo} ?? null, $meta['type']);
 
-                        if (! empty($updateRecep)) {
-                            ValidacionDistribucionData::update_recepcion_fields($idRecepcion, $updateRecep);
+                        if ($valorNuevo !== $valorAnterior) {
+                            $updateRecep[$campo] = $valorNuevo;
+                            $cambios[] = [
+                                'campo_bd' => 'recepcion_unidad.'.$campo,
+                                'campo' => $meta['label'],
+                                'valor_anterior' => $valorAnterior,
+                                'valor_nuevo' => $valorNuevo,
+                            ];
                         }
+                    }
+
+                    if (! empty($updateRecep)) {
+                        ValidacionDistribucionData::update_recepcion_fields($idRecepcion, $updateRecep);
                     }
                 }
 
@@ -606,7 +631,14 @@ class ValidacionDistribucionService
                     }
 
                     $idRecepA = ValidacionDistribucionData::insert_recepcion_unidad($copiaArr);
-                    ValidacionDistribucionData::registrar_proveedor_recepcion($idRecepA, $proveedorHeredado);
+                    if (($parentRecepcion->tipo_ingreso ?? null) === 'Otros Servicios') {
+                        $idClientePadre = isset($lote->id_cliente) && $lote->id_cliente !== null
+                            ? (int) $lote->id_cliente
+                            : null;
+                        ValidacionDistribucionData::registrar_cliente_recepcion($idRecepA, $idClientePadre);
+                    } else {
+                        ValidacionDistribucionData::registrar_proveedor_recepcion($idRecepA, $proveedorHeredado);
+                    }
                 } else {
                     $idRecepA = (int) self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
                 }
@@ -665,6 +697,98 @@ class ValidacionDistribucionService
                     TicketBalanzaData::reasignar_ticket_a_particion((int) $c['idTicketReasignar'], $idPart);
                 }
                 $idsCreadas[] = $idPart;
+            }
+
+            if ($esPrimera && ! empty($idsCreadas)) {
+                $idPartA = $idsCreadas[0];
+                $transferidas = DB::table('lote_guia')
+                    ->where('id_lote_mineral', $idLote)
+                    ->whereNull('id_particion_lote_mineral')
+                    ->update([
+                        'id_lote_mineral' => null,
+                        'id_particion_lote_mineral' => $idPartA,
+                    ]);
+
+                if ($transferidas === 0 && $lote->id_recepcion_unidad !== null) {
+                    $hasIdClienteGuia = Schema::hasColumn('lote_mineral', 'id_cliente');
+                    $idProvPadreGuia = $lote->id_proveedor_minero !== null ? (int) $lote->id_proveedor_minero : null;
+                    $idCliPadreGuia = $hasIdClienteGuia && isset($lote->id_cliente) && $lote->id_cliente !== null
+                        ? (int) $lote->id_cliente
+                        : null;
+
+                    $guiaPadre = DB::table('guia')
+                        ->where('id_recepcion_unidad', (int) $lote->id_recepcion_unidad)
+                        ->where('momento', 'Entrada')
+                        ->where(static function ($q) {
+                            $q->whereNull('estado')
+                                ->orWhere('estado', '!=', EstadoBase::Eliminado->value);
+                        })
+                        ->where(static function ($q) use ($idProvPadreGuia, $idCliPadreGuia) {
+                            if ($idProvPadreGuia !== null) {
+                                $q->orWhere('id_proveedor_emisor', $idProvPadreGuia);
+                            }
+                            if ($idCliPadreGuia !== null) {
+                                $q->orWhere('id_cliente_emisor', $idCliPadreGuia);
+                            }
+                            $q->orWhere(static function ($qNull) {
+                                $qNull->whereNull('id_proveedor_emisor')
+                                    ->whereNull('id_cliente_emisor');
+                            });
+                        })
+                        ->orderBy('id', 'asc')
+                        ->first();
+
+                    if ($guiaPadre) {
+                        DB::table('lote_guia')->insert([
+                            'id_guia' => (int) $guiaPadre->id,
+                            'id_lote_mineral' => null,
+                            'id_particion_lote_mineral' => $idPartA,
+                            'created_at' => now()->toDateTimeString(),
+                        ]);
+                    }
+                }
+            }
+
+            $idPuntoGuia = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
+            $numContactoGuia = array_key_exists('numero_contacto', $data) && trim((string) $data['numero_contacto']) !== ''
+                ? trim((string) $data['numero_contacto'])
+                : null;
+            $guiaRemitente = array_key_exists('guia_remitente', $data) && trim((string) $data['guia_remitente']) !== ''
+                ? trim((string) $data['guia_remitente'])
+                : null;
+            $guiaTransportista = array_key_exists('guia_transportista', $data) && trim((string) $data['guia_transportista']) !== ''
+                ? trim((string) $data['guia_transportista'])
+                : null;
+
+            if (
+                ! empty($idsCreadas)
+                && ($idPuntoGuia !== null || $numContactoGuia !== null || $guiaRemitente !== null || $guiaTransportista !== null)
+            ) {
+                $idxDestino = count($creaciones) - 1;
+                $idPartDestino = $idsCreadas[$idxDestino];
+                $idRecepDestino = $creaciones[$idxDestino]['idRecepcion'];
+                $recepDestino = ValidacionDistribucionData::get_recepcion_raw($idRecepDestino);
+                $esOtrosGuia = ($recepDestino->tipo_ingreso ?? null) === 'Otros Servicios';
+                $idClienteLote = Schema::hasColumn('lote_mineral', 'id_cliente') && isset($lote->id_cliente) && $lote->id_cliente !== null
+                    ? (int) $lote->id_cliente
+                    : null;
+                $idProvLote = $lote->id_proveedor_minero !== null
+                    ? (int) $lote->id_proveedor_minero
+                    : null;
+
+                RecepcionMineralData::upsert_guia_entrada_progresiva([
+                    'id_recepcion_unidad' => $idRecepDestino,
+                    'id_empleado_registro' => ! empty($data['id_empleado_registro']) ? (int) $data['id_empleado_registro'] : null,
+                    'emisor' => $esOtrosGuia ? 'Cliente' : 'Proveedor',
+                    'id_proveedor_emisor' => ! $esOtrosGuia ? $idProvLote : null,
+                    'id_cliente_emisor' => $esOtrosGuia ? $idClienteLote : null,
+                    'id_punto_origen' => $idPuntoGuia,
+                    'numero_contacto' => $numContactoGuia,
+                    'guia_remitente' => $guiaRemitente,
+                    'guia_transportista' => $guiaTransportista,
+                    'id_lote_mineral' => null,
+                    'id_particion_lote_mineral' => $idPartDestino,
+                ]);
             }
 
             if ((int) $lote->tiene_particion === 0) {
@@ -808,6 +932,11 @@ class ValidacionDistribucionService
             $idTipoVehiculo = ! empty($recepcionInput['id_tipo_vehiculo']) ? (int) $recepcionInput['id_tipo_vehiculo'] : $heredado['id_tipo_vehiculo'];
         }
 
+        $parentRecepcion = $lote->id_recepcion_unidad !== null
+            ? ValidacionDistribucionData::get_recepcion_raw((int) $lote->id_recepcion_unidad)
+            : null;
+        $tipoIngreso = $parentRecepcion->tipo_ingreso ?? 'Recepción de Mineral';
+
         $recepcion = RecepcionUnidad::create([
             'id_empleado_recepcion' => $idEmpleadoRegistro,
             'id_vehiculo' => $idVehiculo,
@@ -815,7 +944,7 @@ class ValidacionDistribucionService
             'id_empresa_transporte' => $idEmpresaTransporte,
             'id_tipo_vehiculo' => $idTipoVehiculo,
             'id_conductor' => $idConductor,
-            'tipo_ingreso' => 'Recepción de Mineral',
+            'tipo_ingreso' => $tipoIngreso,
             'fecha_hora_ingreso' => $fechaIngreso,
             'fecha_hora_salida' => date('Y-m-d H:i:s', strtotime($fechaIngreso.' +2 hours')),
             'fecha_hora_inicio_pesaje' => date('Y-m-d H:i:s', strtotime($fechaIngreso.' +30 minutes')),
@@ -833,7 +962,14 @@ class ValidacionDistribucionService
             'es_recepcion_ficticia' => true,
         ]);
 
-        ValidacionDistribucionData::registrar_proveedor_recepcion((int) $recepcion->id, $heredado['id_proveedor_minero']);
+        if ($tipoIngreso === 'Otros Servicios') {
+            $idClientePadre = isset($lote->id_cliente) && $lote->id_cliente !== null
+                ? (int) $lote->id_cliente
+                : null;
+            ValidacionDistribucionData::registrar_cliente_recepcion((int) $recepcion->id, $idClientePadre);
+        } else {
+            ValidacionDistribucionData::registrar_proveedor_recepcion((int) $recepcion->id, $heredado['id_proveedor_minero']);
+        }
 
         return $recepcion;
     }
@@ -1038,6 +1174,50 @@ class ValidacionDistribucionService
                     if (! empty($recepUpdate)) {
                         ValidacionDistribucionData::update_recepcion_fields((int) $particion->id_recepcion_unidad, $recepUpdate);
                     }
+                }
+
+                $idPuntoUpd = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
+                $numContactoUpd = array_key_exists('numero_contacto', $data) && trim((string) $data['numero_contacto']) !== ''
+                    ? trim((string) $data['numero_contacto'])
+                    : null;
+                $guiaRemitenteUpd = array_key_exists('guia_remitente', $data) && trim((string) $data['guia_remitente']) !== ''
+                    ? trim((string) $data['guia_remitente'])
+                    : null;
+                $guiaTransportistaUpd = array_key_exists('guia_transportista', $data) && trim((string) $data['guia_transportista']) !== ''
+                    ? trim((string) $data['guia_transportista'])
+                    : null;
+
+                if (
+                    $particion->id_recepcion_unidad !== null
+                    && ($idPuntoUpd !== null || $numContactoUpd !== null || $guiaRemitenteUpd !== null || $guiaTransportistaUpd !== null)
+                ) {
+                    $recepPart = ValidacionDistribucionData::get_recepcion_raw((int) $particion->id_recepcion_unidad);
+                    $tipoIngresoPart = $recepPart->tipo_ingreso ?? null;
+                    if ($tipoIngresoPart === null && $lotePadre->id_recepcion_unidad !== null) {
+                        $recepPadre = ValidacionDistribucionData::get_recepcion_raw((int) $lotePadre->id_recepcion_unidad);
+                        $tipoIngresoPart = $recepPadre->tipo_ingreso ?? null;
+                    }
+                    $esOtrosPart = $tipoIngresoPart === 'Otros Servicios';
+                    $idClientePart = Schema::hasColumn('lote_mineral', 'id_cliente') && isset($lotePadre->id_cliente) && $lotePadre->id_cliente !== null
+                        ? (int) $lotePadre->id_cliente
+                        : null;
+                    $idProvPart = $lotePadre->id_proveedor_minero !== null
+                        ? (int) $lotePadre->id_proveedor_minero
+                        : null;
+
+                    RecepcionMineralData::upsert_guia_entrada_progresiva([
+                        'id_recepcion_unidad' => (int) $particion->id_recepcion_unidad,
+                        'id_empleado_registro' => ! empty($data['id_empleado']) ? (int) $data['id_empleado'] : null,
+                        'emisor' => $esOtrosPart ? 'Cliente' : 'Proveedor',
+                        'id_proveedor_emisor' => ! $esOtrosPart ? $idProvPart : null,
+                        'id_cliente_emisor' => $esOtrosPart ? $idClientePart : null,
+                        'id_punto_origen' => $idPuntoUpd,
+                        'numero_contacto' => $numContactoUpd,
+                        'guia_remitente' => $guiaRemitenteUpd,
+                        'guia_transportista' => $guiaTransportistaUpd,
+                        'id_lote_mineral' => null,
+                        'id_particion_lote_mineral' => $idParticion,
+                    ]);
                 }
 
                 return null;

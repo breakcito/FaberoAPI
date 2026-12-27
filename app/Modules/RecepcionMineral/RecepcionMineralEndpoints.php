@@ -21,6 +21,7 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::post('/lotes/{loteId}/peso-inicial', 'registrar_peso_inicial');
         Route::post('/lotes/{loteId}/peso-final', 'registrar_peso_final');
         Route::post('/lotes/{loteId}/evidencia-peso', 'guardar_evidencia_peso_lote');
+        Route::delete('/lotes/{loteId}/evidencia-peso', 'eliminar_evidencia_peso_lote');
         Route::put('/lotes/{loteId}/informacion', 'actualizar_informacion_lote');
         Route::post('/lotes/{loteId}/actualizar', 'actualizar_lote');
         Route::get('/lotes/{loteId}/ticket-balanza', 'get_ticket_balanza');
@@ -35,6 +36,7 @@ Route::middleware('auth.jwt.custom')->group(function () {
         Route::post('/particiones/{idParticion}/peso-inicial', 'registrar_peso_inicial_particion');
         Route::post('/particiones/{idParticion}/peso-final', 'registrar_peso_final_particion');
         Route::post('/particiones/{idParticion}/evidencia-peso', 'guardar_evidencia_peso_particion');
+        Route::delete('/particiones/{idParticion}/evidencia-peso', 'eliminar_evidencia_peso_particion');
         Route::post('/lotes/{idLote}/particion/finalizar', 'finalizar_particion_lote');
         Route::get('/particiones/{idParticion}/ticket-balanza', 'get_ticket_balanza_particion');
 

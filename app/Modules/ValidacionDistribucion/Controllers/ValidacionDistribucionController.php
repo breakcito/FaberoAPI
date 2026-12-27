@@ -43,7 +43,10 @@ class ValidacionDistribucionController
     {
         $data = $request->validate([
             'id_proveedor_minero' => 'nullable|integer|exists:proveedor,id',
+            'id_cliente' => 'nullable|integer|exists:cliente,id',
             'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
             'tipo_producto' => 'nullable|string|max:100',
             'tipo_mineral' => 'nullable|string|max:100',
             'numero_contacto' => 'nullable|string|max:50',
@@ -139,6 +142,10 @@ class ValidacionDistribucionController
             'peso_final' => 'nullable|numeric|min:0',
             'fecha_hora_peso_final' => 'nullable|date',
             'peso_neto' => 'nullable|numeric|min:0',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'numero_contacto' => 'nullable|string|max:50',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
             'recepcion' => 'nullable|array',
             'recepcion.id_vehiculo' => 'nullable|integer',
             'recepcion.id_conductor' => 'nullable|integer',
@@ -187,6 +194,10 @@ class ValidacionDistribucionController
             'estado' => 'nullable|string|in:Activo,Inactivo,Eliminado',
             'con_codigo_temporal' => 'nullable|boolean',
             'muestreo_confirmado' => 'nullable|boolean',
+            'id_punto_origen' => 'nullable|integer|exists:punto_guia,id',
+            'numero_contacto' => 'nullable|string|max:50',
+            'guia_remitente' => 'nullable|string|max:100',
+            'guia_transportista' => 'nullable|string|max:100',
             'recepcion' => 'nullable|array',
             'recepcion.id_vehiculo' => 'nullable|integer',
             'recepcion.id_vehiculo_carreta' => 'nullable|integer',
@@ -197,6 +208,8 @@ class ValidacionDistribucionController
             'recepcion.fecha_hora_ingreso' => 'nullable|date',
             'recepcion.fecha_hora_salida' => 'nullable|date',
         ]);
+
+        $data['id_empleado'] = self::getIdEmpleado($request);
 
         return self::jsonResponse(ValidacionDistribucionService::update_particion($id, $data));
     }

@@ -218,12 +218,15 @@ class RecepcionMineralService
         }
 
         // El tipo de lote se deriva directamente de recepcion_unidad.tipo_ingreso:
-        //   - 'Recepción de Mineral' (o null) → prefijo FB
-        //   - 'Otros Servicios'               → prefijo LT
+        //   - 'Recepción de Mineral' → prefijo FB
+        //   - 'Otros Servicios'      → prefijo LT
+        if (empty($recepcion->tipo_ingreso)) {
+            return ApiResponse::error('Debe definir el tipo de ingreso del vehículo antes de agregar lotes.', 422);
+        }
         if ($recepcion->tipo_ingreso === 'Despacho de Mineral') {
             return ApiResponse::error('No se pueden crear lotes de recepción en una unidad de Despacho de Mineral.', 422);
         }
-        $tipoIngreso = $recepcion->tipo_ingreso ?: 'Recepción de Mineral';
+        $tipoIngreso = $recepcion->tipo_ingreso;
 
         $empresa = Empresa::find($idEmpresa);
         if (! $empresa) {
@@ -646,6 +649,10 @@ class RecepcionMineralService
             return ApiResponse::error('No se encontró el registro de recepción.');
         }
 
+        if (empty($recepcion->tipo_ingreso)) {
+            return ApiResponse::error('Debe definir el tipo de ingreso del vehículo antes de finalizar el pesaje.', 422);
+        }
+
         $tipoIngreso = $recepcion->tipo_ingreso;
         $proveedoresReales = [];
         $clientesReales = [];
@@ -672,6 +679,7 @@ class RecepcionMineralService
         } else {
             // Recepción de Mineral / Otros Servicios: la unidad puede tener lotes
             // regulares y/o particiones de lotes padre particionados desde Balanza.
+            $hasIdCliente = Schema::hasColumn('lote_mineral', 'id_cliente');
             $lotes = LoteMineral::where('id_recepcion_unidad', $id)
                 ->where(function ($q) {
                     $q->whereNull('estado')
@@ -679,6 +687,10 @@ class RecepcionMineralService
                 })
                 ->where('tiene_particion', false)
                 ->get();
+            $selectParticiones = ['p.*', 'lm.id_proveedor_minero as lote_id_proveedor_minero'];
+            if ($hasIdCliente) {
+                $selectParticiones[] = 'lm.id_cliente as lote_id_cliente';
+            }
             $particionesDeUnidad = DB::table('particion_lote_mineral as p')
                 ->join('lote_mineral as lm', 'lm.id', '=', 'p.id_lote_mineral')
                 ->where('p.id_recepcion_unidad', $id)
@@ -690,7 +702,7 @@ class RecepcionMineralService
                     $q->whereNull('lm.estado')
                         ->orWhere('lm.estado', '!=', EstadoBase::Eliminado->value);
                 })
-                ->select('p.*', 'lm.id_proveedor_minero as lote_id_proveedor_minero')
+                ->select($selectParticiones)
                 ->get();
             if ($lotes->isEmpty() && $particionesDeUnidad->isEmpty()) {
                 return ApiResponse::error('Debe registrar al menos un lote o partición de mineral para esta unidad.');
@@ -702,6 +714,9 @@ class RecepcionMineralService
                 if ($lote->id_proveedor_minero !== null && (int) $lote->id_proveedor_minero > 0) {
                     $proveedoresReales[] = (int) $lote->id_proveedor_minero;
                 }
+                if ($hasIdCliente && $lote->id_cliente !== null && (int) $lote->id_cliente > 0) {
+                    $clientesReales[] = (int) $lote->id_cliente;
+                }
             }
             foreach ($particionesDeUnidad as $particion) {
                 if ($particion->peso_final === null) {
@@ -710,10 +725,9 @@ class RecepcionMineralService
                 if ($particion->lote_id_proveedor_minero !== null && (int) $particion->lote_id_proveedor_minero > 0) {
                     $proveedoresReales[] = (int) $particion->lote_id_proveedor_minero;
                 }
-            }
-
-            if ($tipoIngreso === 'Otros Servicios') {
-                $clientesReales = RecepcionMineralData::get_clientes_ids_recepcion($id);
+                if ($hasIdCliente && ! empty($particion->lote_id_cliente) && (int) $particion->lote_id_cliente > 0) {
+                    $clientesReales[] = (int) $particion->lote_id_cliente;
+                }
             }
         }
 
@@ -1078,6 +1092,25 @@ class RecepcionMineralService
                 DB::rollBack();
 
                 return ApiResponse::error('El lote padre ya está finalizado. No se pueden crear más particiones.', 422);
+            }
+
+            $recepcionDestino = DB::table('recepcion_unidad')->where('id', $idRecepcionUnidad)->first();
+            if (! $recepcionDestino) {
+                DB::rollBack();
+
+                return ApiResponse::error('No se encontró la unidad de recepción destino.', 404);
+            }
+
+            if (empty($recepcionDestino->tipo_ingreso)) {
+                DB::rollBack();
+
+                return ApiResponse::error('Debe definir el tipo de ingreso del vehículo antes de agregar particiones.', 422);
+            }
+
+            if ($recepcionDestino->tipo_ingreso === 'Despacho de Mineral') {
+                DB::rollBack();
+
+                return ApiResponse::error('No se pueden agregar particiones en una unidad de Despacho de Mineral.', 422);
             }
 
             if (RecepcionMineralData::existe_particion_en_unidad($idLote, $idRecepcionUnidad)) {
@@ -1869,6 +1902,56 @@ class RecepcionMineralService
         return ApiResponse::success(
             RecepcionMineralData::get_particion_by_id($idParticion),
             'Evidencia de peso guardada correctamente.',
+        );
+    }
+
+    /**
+     * Elimina el archivo del slot `evidencias.peso_inicial` o `evidencias.peso_final` de un lote.
+     */
+    public static function eliminar_evidencia_peso_lote(int $loteId, string $etapa): array
+    {
+        if (! in_array($etapa, ['peso_inicial', 'peso_final'], true)) {
+            return ApiResponse::error('Etapa de evidencia inválida.', 422);
+        }
+
+        $lote = LoteMineral::find($loteId);
+        if (! $lote) {
+            return ApiResponse::error('No se encontró el lote.', 404);
+        }
+
+        $evidencias = RecepcionMineralData::normalizar_evidencias_pesaje($lote->evidencias ?? null);
+        $evidencias[$etapa] = null;
+        $lote->evidencias = json_encode($evidencias);
+        $lote->save();
+
+        return ApiResponse::success(
+            RecepcionMineralData::get_lote_by_id($loteId),
+            'Evidencia de peso eliminada correctamente.',
+        );
+    }
+
+    /**
+     * Elimina el archivo del slot `evidencias.peso_inicial` o `evidencias.peso_final` de una partición.
+     */
+    public static function eliminar_evidencia_peso_particion(int $idParticion, string $etapa): array
+    {
+        if (! in_array($etapa, ['peso_inicial', 'peso_final'], true)) {
+            return ApiResponse::error('Etapa de evidencia inválida.', 422);
+        }
+
+        $particion = ParticionLoteMineral::find($idParticion);
+        if (! $particion) {
+            return ApiResponse::error('No se encontró la partición.', 404);
+        }
+
+        $evidencias = RecepcionMineralData::normalizar_evidencias_pesaje($particion->evidencias ?? null);
+        $evidencias[$etapa] = null;
+        $particion->evidencias = json_encode($evidencias);
+        $particion->save();
+
+        return ApiResponse::success(
+            RecepcionMineralData::get_particion_by_id($idParticion),
+            'Evidencia de peso eliminada correctamente.',
         );
     }
 
