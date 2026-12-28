@@ -165,9 +165,7 @@ class MuestreoData
             return ($lote->unidad_estado_pesaje ?? null) === EstadoPesaje::Pesado->value;
         }
 
-        if (! (bool) $lote->particionado_desde_balanza || empty($particiones)) {
-            return false;
-        }
+        
 
         foreach ($particiones as $particion) {
             if (($particion->unidad_estado_pesaje ?? null) !== EstadoPesaje::Pesado->value) {
