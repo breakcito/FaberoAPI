@@ -56,6 +56,7 @@ class GuiasPrimerTramoData
             ru.id_vehiculo_carreta,
             vc.placa AS vehiculo_carreta_placa,
             g.motivo_traslado,
+            g.numero_contacto,
             g.fecha_inicio_traslado,
             g.fecha_emision,
             g.fecha_en_planta,
@@ -156,12 +157,12 @@ class GuiasPrimerTramoData
         }
 
         if (! empty($filters['fecha_inicio'])) {
-            $sql .= ' AND DATE(COALESCE(g.fecha_emision, g.fecha_en_planta, g.created_at)) >= :fecha_inicio';
+            $sql .= ' AND DATE(COALESCE(g.created_at)) >= :fecha_inicio';
             $params['fecha_inicio'] = $filters['fecha_inicio'];
         }
 
         if (! empty($filters['fecha_fin'])) {
-            $sql .= ' AND DATE(COALESCE(g.fecha_emision, g.fecha_en_planta, g.created_at)) <= :fecha_fin';
+            $sql .= ' AND DATE(COALESCE(g.created_at)) <= :fecha_fin';
             $params['fecha_fin'] = $filters['fecha_fin'];
         }
 

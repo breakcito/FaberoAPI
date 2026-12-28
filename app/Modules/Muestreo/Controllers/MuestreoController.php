@@ -34,6 +34,23 @@ class MuestreoController
     }
 
     /**
+     * Verificar si un correlativo (o el de sus particiones derivadas) ya está
+     * en uso por otro lote.
+     */
+    public function verificar_correlativo(Request $request): JsonResponse
+    {
+        $request->validate([
+            'correlativo' => ['required', 'string', 'max:50'],
+            'id_lote_excluir' => ['required', 'integer', 'min:1'],
+        ]);
+
+        return response()->json(MuestreoService::verificar_correlativo(
+            (string) $request->input('correlativo'),
+            (int) $request->input('id_lote_excluir'),
+        ));
+    }
+
+    /**
      * Confirmar el muestreo de un lote: tipo de producto, tipo de mineral y
      * correlativo (editable).
      */

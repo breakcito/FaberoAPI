@@ -588,6 +588,12 @@ class ValidacionDistribucionService
                 return self::errorResponse($motivoBloqueo, 422);
             }
 
+            if ((bool) ($lote->particionado_desde_balanza ?? false)) {
+                DB::rollBack();
+
+                return self::errorResponse('Este lote ya fue particionado desde balanza.', 422);
+            }
+
             $countExistentes = ValidacionDistribucionData::count_particiones($idLote);
             $esPrimera = $countExistentes === 0;
 
@@ -707,13 +713,21 @@ class ValidacionDistribucionService
 
             if ($esPrimera && ! empty($idsCreadas)) {
                 $idPartA = $idsCreadas[0];
-                $transferidas = DB::table('lote_guia')
+                $guiasPadre = DB::table('lote_guia')
                     ->where('id_lote_mineral', $idLote)
                     ->whereNull('id_particion_lote_mineral')
-                    ->update([
+                    ->get();
+
+                $transferidas = 0;
+                foreach ($guiasPadre as $gp) {
+                    DB::table('lote_guia')->insert([
+                        'id_guia' => (int) $gp->id_guia,
                         'id_lote_mineral' => null,
                         'id_particion_lote_mineral' => $idPartA,
+                        'created_at' => now()->toDateTimeString(),
                     ]);
+                    $transferidas++;
+                }
 
                 if ($transferidas === 0 && $lote->id_recepcion_unidad !== null) {
                     $hasIdClienteGuia = Schema::hasColumn('lote_mineral', 'id_cliente');
@@ -778,9 +792,10 @@ class ValidacionDistribucionService
                 $idClienteLote = Schema::hasColumn('lote_mineral', 'id_cliente') && isset($lote->id_cliente) && $lote->id_cliente !== null
                     ? (int) $lote->id_cliente
                     : null;
-                $idProvLote = $lote->id_proveedor_minero !== null
-                    ? (int) $lote->id_proveedor_minero
-                    : null;
+                $idProvLote = self::proveedorHeredado(
+                    $lote,
+                    $lote->id_recepcion_unidad !== null ? (int) $lote->id_recepcion_unidad : null
+                );
 
                 RecepcionMineralData::upsert_guia_entrada_progresiva([
                     'id_recepcion_unidad' => $idRecepDestino,

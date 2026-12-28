@@ -234,26 +234,10 @@ class ValidacionDistribucionData
                 lm.id AS id_lote_mineral,
                 lm.correlativo AS lote_correlativo,
                 lm.peso_neto AS lote_peso_neto,
-                COALESCE(
-                    lm.peso_final,
-                    (SELECT SUM(p.peso_final) FROM particion_lote_mineral p
-                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
-                ) AS lote_peso_final,
-                COALESCE(
-                    lm.peso_inicial,
-                    (SELECT SUM(p.peso_inicial) FROM particion_lote_mineral p
-                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
-                ) AS lote_peso_inicial,
-                COALESCE(
-                    lm.fecha_hora_peso_inicial,
-                    (SELECT MIN(p.fecha_hora_peso_inicial) FROM particion_lote_mineral p
-                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
-                ) AS lote_fecha_peso_inicial,
-                COALESCE(
-                    lm.fecha_hora_peso_final,
-                    (SELECT MAX(p.fecha_hora_peso_final) FROM particion_lote_mineral p
-                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
-                ) AS lote_fecha_peso_final,
+                lm.peso_final lote_peso_final,
+                lm.peso_inicial AS lote_peso_inicial,
+                lm.fecha_hora_peso_inicial AS lote_fecha_peso_inicial,
+                lm.fecha_hora_peso_final AS lote_fecha_peso_final,
                 lm.tiene_particion,
                 lm.particionado_desde_balanza,
                 lm.esta_validado AS lote_esta_validado,
@@ -313,13 +297,13 @@ class ValidacionDistribucionData
             '.TicketBalanzaData::join_activo_lote('lm.id', 'tb').'
             WHERE (lm.estado IS NULL OR lm.estado != "Eliminado")
               AND lm.muestreo_confirmado = 1
-              AND lm.peso_neto > 0
               AND (
                   (lm.id_recepcion_unidad IS NOT NULL
                      '.$condicionSucursalA.'
                      AND ru.estado_pesaje = "Pesado"
                      AND (ru.es_recepcion_ficticia = 0 OR ru.es_recepcion_ficticia IS NULL)
-                     AND lm.peso_final IS NOT NULL)
+                     AND lm.peso_final IS NOT NULL
+                     AND lm.peso_neto > 0)
                   OR
                   (lm.particionado_desde_balanza = 1
                      AND lm.particion_finalizada = 1
@@ -331,15 +315,8 @@ class ValidacionDistribucionData
                          WHERE p.id_lote_mineral = lm.id
                            AND p.estado = "Activo"
                            AND ru2.estado_pesaje = "Pesado"
+                           AND p.peso_neto > 0
                            '.$condicionSucursalLp.'
-                     )
-                     AND NOT EXISTS (
-                         SELECT 1
-                         FROM particion_lote_mineral p_pend
-                         INNER JOIN recepcion_unidad ru_pend ON ru_pend.id = p_pend.id_recepcion_unidad
-                         WHERE p_pend.id_lote_mineral = lm.id
-                           AND p_pend.estado = "Activo"
-                           AND (ru_pend.estado_pesaje IS NULL OR ru_pend.estado_pesaje != "Pesado")
                      ))
               )
         ';
@@ -390,14 +367,18 @@ class ValidacionDistribucionData
             SELECT
                 lm.id AS id_lote_mineral,
                 lm.correlativo AS lote_correlativo,
-                lm.peso_neto AS lote_peso_neto,
                 COALESCE(
-                    lm.peso_final,
+                    NULLIF(lm.peso_neto, 0),
+                    (SELECT SUM(p.peso_neto) FROM particion_lote_mineral p
+                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
+                ) AS lote_peso_neto,
+                COALESCE(
+                    NULLIF(lm.peso_final, 0),
                     (SELECT SUM(p.peso_final) FROM particion_lote_mineral p
                      WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
                 ) AS lote_peso_final,
                 COALESCE(
-                    lm.peso_inicial,
+                    NULLIF(lm.peso_inicial, 0),
                     (SELECT SUM(p.peso_inicial) FROM particion_lote_mineral p
                      WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
                 ) AS lote_peso_inicial,

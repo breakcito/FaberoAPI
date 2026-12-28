@@ -296,6 +296,9 @@ class GuiasPrimerTramoService
                 ? round((float) $data['peso_vehicular_total'], 6)
                 : 0.0,
             'motivo_traslado' => $data['motivo_traslado'] ?? null,
+            'numero_contacto' => isset($data['numero_contacto']) && trim((string) $data['numero_contacto']) !== ''
+                ? trim((string) $data['numero_contacto'])
+                : null,
             'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
             'fecha_emision' => $data['fecha_emision'] ?? null,
             'fecha_en_planta' => $data['fecha_en_planta'] ?? null,

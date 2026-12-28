@@ -599,13 +599,15 @@ class RecepcionMineralController extends Controller
         $data = [
             'peso_inicial' => $request->input('peso_inicial'),
             'peso_final' => $request->input('peso_final'),
-            'evidencias_existentes' => $request->input('evidencias_existentes'),
             'id_proveedor_minero' => $request->input('id_proveedor_minero'),
             'numero_contacto' => $request->input('numero_contacto'),
             'tipo_producto' => $request->input('tipo_producto'),
             'tipo_mineral' => $request->input('tipo_mineral'),
             'motivo' => $request->input('motivo'),
         ];
+        if ($request->exists('evidencias_existentes')) {
+            $data['evidencias_existentes'] = $request->input('evidencias_existentes');
+        }
         if ($request->exists('id_punto_origen')) {
             $data['id_punto_origen'] = $request->input('id_punto_origen');
         }

@@ -39,6 +39,21 @@ class RecepcionMineralService
     }
 
     /**
+     * Si la unidad aún no tiene `fecha_hora_inicio_pesaje`, la marca con la fecha/hora actual.
+     */
+    private static function asegurar_inicio_pesaje(?int $idRecepcionUnidad): void
+    {
+        if (! $idRecepcionUnidad) {
+            return;
+        }
+        $recepcion = RecepcionUnidad::find($idRecepcionUnidad);
+        if ($recepcion && empty($recepcion->fecha_hora_inicio_pesaje)) {
+            $recepcion->fecha_hora_inicio_pesaje = now()->toDateTimeString();
+            $recepcion->save();
+        }
+    }
+
+    /**
      * Iniciar el proceso de pesaje
      */
     public static function iniciar_pesaje(int $id): array
@@ -49,7 +64,9 @@ class RecepcionMineralService
         }
 
         $recepcion->estado_pesaje = 'En Proceso';
-        $recepcion->fecha_hora_inicio_pesaje = now()->toDateTimeString();
+        if (empty($recepcion->fecha_hora_inicio_pesaje)) {
+            $recepcion->fecha_hora_inicio_pesaje = now()->toDateTimeString();
+        }
         $recepcion->save();
 
         $updated = RecepcionMineralData::get_recepcion_by_id_with_lotes($id);
@@ -226,6 +243,7 @@ class RecepcionMineralService
         if ($recepcion->tipo_ingreso === 'Despacho de Mineral') {
             return ApiResponse::error('No se pueden crear lotes de recepción en una unidad de Despacho de Mineral.', 422);
         }
+        self::asegurar_inicio_pesaje($id);
         $tipoIngreso = $recepcion->tipo_ingreso;
 
         $empresa = Empresa::find($idEmpresa);
@@ -295,9 +313,9 @@ class RecepcionMineralService
                     'peso_neto' => null,
                     'estado' => EstadoBase::Activo->value,
                     'es_bloqueado' => false,
-                    'esta_validado' => true,
-                    'id_empleado_valida' => $idEmpleadoRegistro,
-                    'fecha_hora_validacion' => now()->toDateTimeString(),
+                    'esta_validado' => false,
+                    'id_empleado_valida' => null,
+                    'fecha_hora_validacion' => null,
                     'evidencias' => null,
                     'con_codigo_temporal' => $conCodigoTemporal,
                     'muestreo_confirmado' => false,
@@ -496,6 +514,7 @@ class RecepcionMineralService
 
         // Actualizar progresivamente la guía de entrada si se envió info de guías o punto origen.
         if ($lote->id_recepcion_unidad !== null) {
+            self::asegurar_inicio_pesaje((int) $lote->id_recepcion_unidad);
             $idCli = ! empty($data['id_cliente']) ? (int) $data['id_cliente'] : null;
             self::sincronizar_guia_entrada_progresiva(
                 (int) $lote->id_recepcion_unidad,
@@ -610,6 +629,7 @@ class RecepcionMineralService
 
         // Actualizar progresivamente la guía de entrada si se envió info de guías o punto origen.
         if ($lote->id_recepcion_unidad !== null) {
+            self::asegurar_inicio_pesaje((int) $lote->id_recepcion_unidad);
             $idCli = ! empty($data['id_cliente']) ? (int) $data['id_cliente'] : null;
             self::sincronizar_guia_entrada_progresiva(
                 (int) $lote->id_recepcion_unidad,
@@ -742,6 +762,9 @@ class RecepcionMineralService
                 $idEmpleado,
             );
 
+            if (empty($recepcion->fecha_hora_inicio_pesaje)) {
+                $recepcion->fecha_hora_inicio_pesaje = now()->toDateTimeString();
+            }
             $recepcion->estado_pesaje = 'Pesado';
             $recepcion->fecha_hora_final_pesaje = now()->toDateTimeString();
             $recepcion->save();
@@ -1119,6 +1142,23 @@ class RecepcionMineralService
                 return ApiResponse::error('No se pueden agregar particiones en una unidad de Despacho de Mineral.', 422);
             }
 
+            $tipoIngresoPadre = DB::table('particion_lote_mineral as p_ori')
+                ->join('recepcion_unidad as ru_ori', 'ru_ori.id', '=', 'p_ori.id_recepcion_unidad')
+                ->where('p_ori.id_lote_mineral', $idLote)
+                ->where('p_ori.estado', EstadoBase::Activo->value)
+                ->whereNotNull('ru_ori.tipo_ingreso')
+                ->orderBy('p_ori.id')
+                ->value('ru_ori.tipo_ingreso');
+
+            if ($tipoIngresoPadre !== null && $tipoIngresoPadre !== $recepcionDestino->tipo_ingreso) {
+                DB::rollBack();
+
+                return ApiResponse::error(
+                    "No se puede agregar esta partición en una unidad de \"{$recepcionDestino->tipo_ingreso}\": el lote padre pertenece a \"{$tipoIngresoPadre}\".",
+                    422
+                );
+            }
+
             if (RecepcionMineralData::existe_particion_en_unidad($idLote, $idRecepcionUnidad)) {
                 DB::rollBack();
 
@@ -1140,15 +1180,14 @@ class RecepcionMineralService
                 'peso_neto' => null,
                 'estado' => EstadoBase::Activo->value,
                 'es_bloqueado' => false,
-                'esta_validado' => true,
-                'id_empleado_valida' => $idEmpleadoRegistro,
-                'fecha_hora_validacion' => now()->toDateTimeString(),
+                'esta_validado' => false,
+                'id_empleado_valida' => null,
+                'fecha_hora_validacion' => null,
                 'evidencias' => null,
-                // La partición hereda el carácter temporal del correlativo del
-                // padre: si el padre es temporal, la partición también entra
-                // al módulo de muestreo.
+                // La partición hereda el carácter temporal y la confirmación de
+                // muestreo del lote padre.
                 'con_codigo_temporal' => (bool) $lote->con_codigo_temporal,
-                'muestreo_confirmado' => false,
+                'muestreo_confirmado' => (bool) ($lote->muestreo_confirmado ?? false),
             ]);
 
             DB::commit();
@@ -1295,6 +1334,9 @@ class RecepcionMineralService
             // ticket_balanza (decisión del proyecto: conservar para auditoría).
             $particion->estado = EstadoBase::Eliminado->value;
             $particion->save();
+
+            // Mantener sincronizado el peso neto acumulado del lote padre.
+            RecepcionMineralData::recalcular_peso_neto_lote_padre($idLote);
 
             // Log de cambios en el lote padre (trazabilidad obligatoria).
             if ($idEmpleado !== null) {
@@ -1746,6 +1788,7 @@ class RecepcionMineralService
 
             // Actualizar progresivamente la guía de entrada de la unidad de la partición.
             if ($particion->id_recepcion_unidad !== null) {
+                self::asegurar_inicio_pesaje((int) $particion->id_recepcion_unidad);
                 $idProv = ! empty($data['id_proveedor_minero']) ? (int) $data['id_proveedor_minero'] : null;
                 $idCli = ! empty($data['id_cliente']) ? (int) $data['id_cliente'] : null;
                 $idPunto = ! empty($data['id_punto_origen']) ? (int) $data['id_punto_origen'] : null;
@@ -1820,6 +1863,9 @@ class RecepcionMineralService
         $particion->peso_neto = $pesoNeto;
         $particion->evidencias = json_encode($evidenciasActuales);
         $particion->save();
+
+        // Sincronizar peso neto acumulado del lote padre con sus particiones activas.
+        RecepcionMineralData::recalcular_peso_neto_lote_padre((int) $particion->id_lote_mineral);
 
         // Cascada de campos no-peso al lote padre (si vienen en la request).
         self::persistir_campos_no_peso_en_padre((int) $particion->id_lote_mineral, $data);
@@ -2125,24 +2171,6 @@ class RecepcionMineralService
             $lote->fecha_hora_fin_particion = Carbon::now();
             $lote->save();
             error_log('[finalizar_particion_lote] lote guardado OK');
-
-            // Auto-validación en validacion-distribucion: al finalizar el lote
-            // padre, el lote y todas sus particiones activas quedan validadas.
-            // El listado de validacion-distribucion los mostrará como ya
-            // validados (check verde) sin paso manual del operador.
-            $nowValidacion = now()->toDateTimeString();
-            DB::table('particion_lote_mineral')
-                ->where('id_lote_mineral', $idLote)
-                ->where('estado', EstadoBase::Activo->value)
-                ->update([
-                    'esta_validado' => 1,
-                    'id_empleado_valida' => $idEmpleado,
-                    'fecha_hora_validacion' => $nowValidacion,
-                ]);
-            $lote->esta_validado = 1;
-            $lote->id_empleado_valida = $idEmpleado;
-            $lote->fecha_hora_validacion = $nowValidacion;
-            $lote->save();
 
             DB::commit();
             error_log('[finalizar_particion_lote] COMMIT OK');

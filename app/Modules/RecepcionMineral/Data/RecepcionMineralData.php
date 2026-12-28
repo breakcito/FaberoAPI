@@ -857,6 +857,7 @@ class RecepcionMineralData
             COALESCE(ru.tipo_ingreso, 'Recepción de Mineral') AS tipo_ingreso,
             ru.id                                      AS id_recepcion_unidad,
             ru.fecha_hora_ingreso,
+            ru.fecha_hora_inicio_pesaje,
             ru.fecha_hora_salida,
             ru.id_vehiculo_carreta,
             vc.placa                                   AS vehiculo_carreta_placa,
@@ -928,11 +929,16 @@ class RecepcionMineralData
           AND (lm.estado IS NULL OR lm.estado != 'Eliminado')
           AND lm.peso_final IS NOT NULL
           AND lm.peso_neto > 0
-          -- Un lote pesado completo en balanza SIEMPRE aparece aquí aunque
-          -- luego se haya dividido manualmente en Validación (documentario).
-          -- Solo se excluyen los lotes padre particionados desde balanza,
-          -- que se listan por cada partición real en el Bloque C.
-          AND (lm.particionado_desde_balanza = 0 OR lm.particionado_desde_balanza IS NULL)
+          -- Solo se listan lotes SIN particiones activas cuya unidad esté Pesado.
+          -- Los lotes particionados (de balanza o documentarios) se listan por
+          -- cada partición activa en el Bloque C.
+          AND (lm.tiene_particion = 0 OR lm.tiene_particion IS NULL)
+          AND NOT EXISTS (
+              SELECT 1
+              FROM particion_lote_mineral p_ex
+              WHERE p_ex.id_lote_mineral = lm.id
+                AND p_ex.estado = 'Activo'
+          )
         ";
 
         $paramsA = [
@@ -1014,6 +1020,7 @@ class RecepcionMineralData
             ru.tipo_ingreso,
             ru.id                                      AS id_recepcion_unidad,
             ru.fecha_hora_ingreso,
+            ru.fecha_hora_inicio_pesaje,
             ru.fecha_hora_salida,
             ru.id_vehiculo_carreta,
             vc.placa                                   AS vehiculo_carreta_placa,
@@ -1174,6 +1181,7 @@ class RecepcionMineralData
             ru.tipo_ingreso,
             ru.id                                         AS id_recepcion_unidad,
             ru.fecha_hora_ingreso,
+            ru.fecha_hora_inicio_pesaje,
             ru.fecha_hora_salida,
             ru.id_vehiculo_carreta,
             vc.placa                                      AS vehiculo_carreta_placa,
@@ -1234,12 +1242,10 @@ class RecepcionMineralData
         ".TicketBalanzaData::join_activo_particion('p.id', 'tb_c')."
         WHERE p.estado = 'Activo'
           AND (lm.estado IS NULL OR lm.estado != 'Eliminado')
-          AND lm.particionado_desde_balanza = 1
           AND p.peso_final IS NOT NULL
           AND p.peso_neto > 0
           AND ru.id_sucursal = :id_sucursal_c
           AND ru.estado_pesaje = :estado_pesaje_c
-          AND (ru.es_recepcion_ficticia = 0 OR ru.es_recepcion_ficticia IS NULL)
           AND ru.tipo_ingreso IN ('Recepción de Mineral', 'Otros Servicios')
         ";
 
@@ -1277,7 +1283,7 @@ class RecepcionMineralData
         }
 
         // Unificar params y SQL
-        $sql = $sqlA."\n UNION ALL \n".$sqlB."\n UNION ALL \n".$sqlC."\n ORDER BY fecha_pesaje DESC";
+        $sql = $sqlA."\n UNION ALL \n".$sqlB."\n UNION ALL \n".$sqlC."\n ORDER BY COALESCE(fecha_hora_inicio_pesaje, fecha_hora_ingreso) DESC, id_recepcion_unidad DESC, fecha_pesaje DESC";
         $params = array_merge($paramsA, $paramsB, $paramsC);
 
         $results = DB::select($sql, $params);
@@ -2390,6 +2396,16 @@ class RecepcionMineralData
             lm.tipo_mineral,
             lm.tiene_particion,
             lm.created_at,
+            (
+                SELECT ru_t.tipo_ingreso
+                FROM particion_lote_mineral p_t
+                INNER JOIN recepcion_unidad ru_t ON ru_t.id = p_t.id_recepcion_unidad
+                WHERE p_t.id_lote_mineral = lm.id
+                  AND p_t.estado = "Activo"
+                  AND ru_t.tipo_ingreso IS NOT NULL
+                ORDER BY p_t.id ASC
+                LIMIT 1
+            ) AS tipo_ingreso,
             (
                 SELECT COUNT(*)
                 FROM particion_lote_mineral p

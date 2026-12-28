@@ -25,25 +25,48 @@ class MuestreoService
     }
 
     /**
-     * Detalle de un lote pendiente de muestreo, con sus particiones activas.
+     * Detalle de un lote de muestreo, con sus particiones activas.
      */
     public static function get_lote(int $id): array
     {
-        $lotes = MuestreoData::get_lotes_pendientes([]);
-        $lote = null;
-
-        foreach ($lotes as $item) {
-            if ((int) $item->id === $id) {
-                $lote = $item;
-                break;
-            }
-        }
+        $lote = MuestreoData::get_lote_by_id($id);
 
         if (! $lote) {
-            return ApiResponse::error('No se encontró el lote pendiente de muestreo.', 404);
+            return ApiResponse::error('No se encontró el lote.', 404);
         }
 
         return ApiResponse::success($lote);
+    }
+
+    /**
+     * Verificar si un correlativo (o cualquiera de sus particiones derivadas)
+     * ya está en uso por otro lote activo.
+     */
+    public static function verificar_correlativo(string $correlativo, int $idLoteExcluir): array
+    {
+        $corr = strtoupper(trim($correlativo));
+        $conflicto = null;
+
+        if ($corr !== '') {
+            if (MuestreoData::existe_correlativo($corr, $idLoteExcluir)) {
+                $conflicto = $corr;
+            } else {
+                $particiones = MuestreoData::get_particiones_de_lote($idLoteExcluir);
+                foreach ($particiones as $p) {
+                    $corrParticion = $corr.'-'.$p->particion;
+                    if (MuestreoData::existe_correlativo($corrParticion, $idLoteExcluir)) {
+                        $conflicto = $corrParticion;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return ApiResponse::success([
+            'correlativo' => $corr,
+            'en_uso' => $conflicto !== null,
+            'conflicto' => $conflicto,
+        ]);
     }
 
     /**
@@ -95,7 +118,11 @@ class MuestreoService
                 return ApiResponse::error('El muestreo de esta partición ya fue confirmado.', 422);
             }
         } else {
-            if (! $lote->con_codigo_temporal && $lote->muestreo_confirmado) {
+            $hayParticionesPendientes = ! empty(array_filter(
+                $particiones,
+                static fn ($p) => ! $p->muestreo_confirmado
+            ));
+            if (! $lote->con_codigo_temporal && $lote->muestreo_confirmado && ! $hayParticionesPendientes) {
                 return ApiResponse::error('El muestreo de este lote ya fue confirmado.', 422);
             }
         }
@@ -122,22 +149,6 @@ class MuestreoService
                     return ApiResponse::error('La fecha de muestreo no es válida.', 422);
                 }
                 $fechaMuestreo = date('Y-m-d', $timestamp);
-            }
-        }
-
-        // Unicidad del correlativo: ni el del lote ni los derivados de sus
-        // particiones pueden repetir uno ya usado por otro lote.
-        if (MuestreoData::existe_correlativo($correlativo, $idLote)) {
-            return ApiResponse::error('El correlativo "'.$correlativo.'" ya está en uso por otro lote.', 409);
-        }
-
-        foreach ($particiones as $p) {
-            $correlativoParticion = $correlativo.'-'.$p->particion;
-            if (MuestreoData::existe_correlativo($correlativoParticion, $idLote)) {
-                return ApiResponse::error(
-                    'El correlativo "'.$correlativoParticion.'" de la partición '.$p->particion.' ya está en uso.',
-                    409
-                );
             }
         }
 
@@ -218,10 +229,8 @@ class MuestreoService
                     'valor_nuevo' => 'Sí',
                 ];
 
-                // El correlativo del padre se propaga a TODAS sus particiones.
-                foreach ($particiones as $p) {
-                    MuestreoData::actualizar_correlativo_particion((int) $p->id, $correlativo.'-'.$p->particion);
-                }
+                // El correlativo del padre se propaga a TODAS sus particiones activas.
+                MuestreoData::actualizar_correlativos_particiones((int) $lote->id, $correlativo);
 
                 if ($particion !== null) {
                     // Se confirma SOLO la partición elegida.
@@ -255,11 +264,8 @@ class MuestreoService
             return ApiResponse::error('Error al confirmar el muestreo: '.$e->getMessage(), 500);
         }
 
-        $lote->refresh();
+        $loteActualizado = MuestreoData::get_lote_by_id($idLote);
 
-        return ApiResponse::success([
-            'lote' => $lote,
-            'particiones' => MuestreoData::get_particiones_de_lote($idLote),
-        ], 'Muestreo confirmado correctamente.');
+        return ApiResponse::success($loteActualizado, 'Muestreo confirmado correctamente.');
     }
 }
