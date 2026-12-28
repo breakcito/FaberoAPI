@@ -40,6 +40,34 @@ class ValidacionDistribucionData
         return Schema::hasColumn('lote_mineral', 'id_cliente');
     }
 
+    private static function has_table_cliente_recepcion(): bool
+    {
+        return Schema::hasTable('cliente_recepcion');
+    }
+
+    /**
+     * JOIN al CLIENTE PRINCIPAL de una recepción (cuando existe `cliente_recepcion`).
+     */
+    private static function join_cliente_principal(string $aliasRecepcion, string $aliasSalida = 'clp'): string
+    {
+        if (! self::has_table_cliente_recepcion()) {
+            return '';
+        }
+
+        return '
+        LEFT JOIN (
+            SELECT x.id_recepcion_unidad, x.id_cliente
+            FROM (
+                SELECT cr1.id_recepcion_unidad,
+                       cr1.id_cliente,
+                       ROW_NUMBER() OVER (PARTITION BY cr1.id_recepcion_unidad ORDER BY cr1.id ASC) AS rn
+                FROM cliente_recepcion cr1
+            ) x
+            WHERE x.rn = 1
+        ) '.$aliasSalida.' ON '.$aliasSalida.'.id_recepcion_unidad = '.$aliasRecepcion.'.id
+        ';
+    }
+
     /**
      * Subconsulta 1:1 a la guía de Entrada por unidad + proveedor/cliente (fallback sin emisor).
      */
@@ -60,6 +88,7 @@ class ValidacionDistribucionData
               AND (
                   ({$provExpr} IS NOT NULL AND g2.id_proveedor_emisor = {$provExpr})
                   OR ({$clienteExpr} IS NOT NULL AND g2.id_cliente_emisor = {$clienteExpr})
+                  OR ({$provExpr} IS NULL AND {$clienteExpr} IS NULL)
                   OR (g2.id_proveedor_emisor IS NULL AND g2.id_cliente_emisor IS NULL)
               )
             ORDER BY
@@ -104,11 +133,12 @@ class ValidacionDistribucionData
     {
         return '
         LEFT JOIN (
-            SELECT x.id_lote_mineral, x.id_concesion, x.id_proveedor_emisor, x.id_punto_origen, x.numero_contacto, x.guia_remitente, x.guia_transportista, x.sin_guia_transportista
+            SELECT x.id_lote_mineral, x.id_concesion, x.id_proveedor_emisor, x.id_cliente_emisor, x.id_punto_origen, x.numero_contacto, x.guia_remitente, x.guia_transportista, x.sin_guia_transportista
             FROM (
                 SELECT ltg1.id_lote_mineral,
                        g1.id_concesion,
                        g1.id_proveedor_emisor,
+                       g1.id_cliente_emisor,
                        g1.id_punto_origen,
                        g1.numero_contacto,
                        g1.guia_remitente,
@@ -179,11 +209,24 @@ class ValidacionDistribucionData
         }
 
         $hasIdCliente = self::has_column_lote_id_cliente();
+        $hasClienteRecep = self::has_table_cliente_recepcion();
+        $provEfectivo = 'COALESCE(lm.id_proveedor_minero, gui.id_proveedor_emisor, prp.id_proveedor_minero)';
+        $provConGuia = 'COALESCE(lm.id_proveedor_minero, gui.id_proveedor_emisor, prp.id_proveedor_minero, ge.id_proveedor_emisor)';
+        $clienteEfectivo = $hasIdCliente
+            ? ($hasClienteRecep
+                ? 'COALESCE(lm.id_cliente, gui.id_cliente_emisor, clp.id_cliente)'
+                : 'COALESCE(lm.id_cliente, gui.id_cliente_emisor)')
+            : null;
+        $clienteConGuia = $hasIdCliente
+            ? ($hasClienteRecep
+                ? 'COALESCE(lm.id_cliente, gui.id_cliente_emisor, clp.id_cliente, ge.id_cliente_emisor)'
+                : 'COALESCE(lm.id_cliente, gui.id_cliente_emisor, ge.id_cliente_emisor)')
+            : null;
         $clienteSelect = $hasIdCliente
-            ? 'lm.id_cliente, cli.razon_social AS cliente_razon_social,'
+            ? $clienteConGuia.' AS id_cliente, cli.razon_social AS cliente_razon_social,'
             : 'NULL AS id_cliente, NULL AS cliente_razon_social,';
         $clienteJoin = $hasIdCliente
-            ? 'LEFT JOIN cliente cli ON cli.id = lm.id_cliente'
+            ? 'LEFT JOIN cliente cli ON cli.id = '.$clienteConGuia
             : '';
 
         $sql = '
@@ -224,7 +267,7 @@ class ValidacionDistribucionData
                     WHERE vcd.id_lote_mineral = lm.id
                       AND vc.estado IN (:vc_propuesta, :vc_aprobado)
                 ) AS tiene_valorizacion_viva,
-                lm.id_proveedor_minero,
+                '.$provConGuia.' AS id_proveedor_minero,
                 prov.razon_social AS proveedor_razon_social,
                 '.$clienteSelect.'
                 COALESCE(gui.id_punto_origen, ge.id_punto_origen) AS id_punto_origen,
@@ -239,7 +282,7 @@ class ValidacionDistribucionData
                 tb.id AS id_ticket_balanza,
                 ru.id AS id_recepcion_unidad,
                 ru.es_recepcion_ficticia,
-                ru.tipo_ingreso,
+                COALESCE(ru.tipo_ingreso, (SELECT ru_p.tipo_ingreso FROM particion_lote_mineral p_ti INNER JOIN recepcion_unidad ru_p ON ru_p.id = p_ti.id_recepcion_unidad WHERE p_ti.id_lote_mineral = lm.id AND p_ti.estado = "Activo" ORDER BY p_ti.id ASC LIMIT 1)) AS tipo_ingreso,
                 ru.id_empresa_transporte,
                 et.razon_social AS empresa_transporte_nombre,
                 ru.id_conductor,
@@ -260,13 +303,16 @@ class ValidacionDistribucionData
             LEFT JOIN vehiculo vc_veh     ON vc_veh.id = ru.id_vehiculo_carreta
             LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
             LEFT JOIN conductor cond      ON cond.id = ru.id_conductor
-            LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
-            '.$clienteJoin.'
+            '.self::join_proveedor_principal('ru', 'prp').'
+            '.self::join_cliente_principal('ru', 'clp').'
             '.self::join_guia_lote('lm', 'gui').'
-            '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', 'lm.id_proveedor_minero', 'ge', $hasIdCliente ? 'lm.id_cliente' : null).'
+            '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', $provEfectivo, 'ge', $clienteEfectivo).'
+            LEFT JOIN proveedor prov      ON prov.id = '.$provConGuia.'
+            '.$clienteJoin.'
             LEFT JOIN punto_guia po       ON po.id = COALESCE(gui.id_punto_origen, ge.id_punto_origen)
             '.TicketBalanzaData::join_activo_lote('lm.id', 'tb').'
             WHERE (lm.estado IS NULL OR lm.estado != "Eliminado")
+              AND lm.muestreo_confirmado = 1
               AND lm.peso_neto > 0
               AND (
                   (lm.id_recepcion_unidad IS NOT NULL
@@ -320,11 +366,24 @@ class ValidacionDistribucionData
     public static function get_lote_detalle(int $idLote): ?object
     {
         $hasIdCliente = self::has_column_lote_id_cliente();
+        $hasClienteRecep = self::has_table_cliente_recepcion();
+        $provEfectivo = 'COALESCE(lm.id_proveedor_minero, gui.id_proveedor_emisor, prp.id_proveedor_minero)';
+        $provConGuia = 'COALESCE(lm.id_proveedor_minero, gui.id_proveedor_emisor, prp.id_proveedor_minero, ge.id_proveedor_emisor)';
+        $clienteEfectivo = $hasIdCliente
+            ? ($hasClienteRecep
+                ? 'COALESCE(lm.id_cliente, gui.id_cliente_emisor, clp.id_cliente)'
+                : 'COALESCE(lm.id_cliente, gui.id_cliente_emisor)')
+            : null;
+        $clienteConGuia = $hasIdCliente
+            ? ($hasClienteRecep
+                ? 'COALESCE(lm.id_cliente, gui.id_cliente_emisor, clp.id_cliente, ge.id_cliente_emisor)'
+                : 'COALESCE(lm.id_cliente, gui.id_cliente_emisor, ge.id_cliente_emisor)')
+            : null;
         $clienteSelect = $hasIdCliente
-            ? 'lm.id_cliente, cli.razon_social AS cliente_razon_social,'
+            ? $clienteConGuia.' AS id_cliente, cli.razon_social AS cliente_razon_social,'
             : 'NULL AS id_cliente, NULL AS cliente_razon_social,';
         $clienteJoin = $hasIdCliente
-            ? 'LEFT JOIN cliente cli ON cli.id = lm.id_cliente'
+            ? 'LEFT JOIN cliente cli ON cli.id = '.$clienteConGuia
             : '';
 
         $sql = '
@@ -365,7 +424,7 @@ class ValidacionDistribucionData
                     WHERE vcd.id_lote_mineral = lm.id
                       AND vc.estado IN (:vc_propuesta, :vc_aprobado)
                 ) AS tiene_valorizacion_viva,
-                lm.id_proveedor_minero,
+                '.$provConGuia.' AS id_proveedor_minero,
                 prov.razon_social AS proveedor_razon_social,
                 '.$clienteSelect.'
                 COALESCE(gui.id_punto_origen, ge.id_punto_origen) AS id_punto_origen,
@@ -380,7 +439,7 @@ class ValidacionDistribucionData
                 tb.id AS id_ticket_balanza,
                 ru.id AS id_recepcion_unidad,
                 ru.es_recepcion_ficticia,
-                ru.tipo_ingreso,
+                COALESCE(ru.tipo_ingreso, (SELECT ru_p.tipo_ingreso FROM particion_lote_mineral p_ti INNER JOIN recepcion_unidad ru_p ON ru_p.id = p_ti.id_recepcion_unidad WHERE p_ti.id_lote_mineral = lm.id AND p_ti.estado = "Activo" ORDER BY p_ti.id ASC LIMIT 1)) AS tipo_ingreso,
                 ru.id_empresa_transporte,
                 et.razon_social AS empresa_transporte_nombre,
                 ru.id_conductor,
@@ -401,10 +460,12 @@ class ValidacionDistribucionData
             LEFT JOIN vehiculo vc_veh     ON vc_veh.id = ru.id_vehiculo_carreta
             LEFT JOIN empresa_transporte et ON et.id = ru.id_empresa_transporte
             LEFT JOIN conductor cond      ON cond.id = ru.id_conductor
-            LEFT JOIN proveedor prov      ON prov.id = lm.id_proveedor_minero
-            '.$clienteJoin.'
+            '.self::join_proveedor_principal('ru', 'prp').'
+            '.self::join_cliente_principal('ru', 'clp').'
             '.self::join_guia_lote('lm', 'gui').'
-            '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', 'lm.id_proveedor_minero', 'ge', $hasIdCliente ? 'lm.id_cliente' : null).'
+            '.self::join_guia_entrada_lote('lm.id_recepcion_unidad', $provEfectivo, 'ge', $clienteEfectivo).'
+            LEFT JOIN proveedor prov      ON prov.id = '.$provConGuia.'
+            '.$clienteJoin.'
             LEFT JOIN punto_guia po       ON po.id = COALESCE(gui.id_punto_origen, ge.id_punto_origen)
             '.TicketBalanzaData::join_activo_lote('lm.id', 'tb').'
             WHERE lm.id = :id_lote

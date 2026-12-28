@@ -9,12 +9,6 @@ use Illuminate\Support\Facades\DB;
 class MuestreoData
 {
     /**
-     * Tipo de ingreso de las recepciones de mineral (los lotes de despacho
-     * se excluyen del módulo de muestreo).
-     */
-    private const TIPO_INGRESO_RECEPCION = 'Recepción de Mineral';
-
-    /**
      * Lotes pendientes de muestreo.
      *
      * Se lista el LOTE PADRE: cuando tiene particiones, estas van englobadas
@@ -25,11 +19,7 @@ class MuestreoData
      *    "pendiente de muestreo"), o
      *  - `muestreo_confirmado = 0`.
      *
-     * Solo se listan los lotes de RECEPCIÓN que ya terminaron de pesar
-     * (mismo criterio que el Bloque A del resumen de balanza):
-     *  - sin particiones: su propia unidad está 'Pesado' y es 'Recepción de Mineral',
-     *  - con particiones: TODAS sus particiones viven en unidades 'Pesado' de
-     *    recepción (el padre creado desde balanza puede no tener unidad propia).
+     * Se listan todos los lotes activos que cumplan el filtro de fechas.
      *
      * @param  array{fecha_inicio?: string|null, fecha_fin?: string|null}  $filtros
      * @return array<int, object>
@@ -79,12 +69,13 @@ class MuestreoData
             ru.tipo_ingreso AS unidad_tipo_ingreso,
             ru.fecha_hora_ingreso,
             v.placa AS vehiculo_placa,
-            pr.razon_social AS proveedor_razon_social,
+            COALESCE(pr.razon_social, cl.razon_social) AS proveedor_razon_social,
             pg.direccion AS punto_origen_direccion
         FROM lote_mineral lm
         LEFT JOIN recepcion_unidad ru ON ru.id = lm.id_recepcion_unidad
         LEFT JOIN vehiculo v ON v.id = ru.id_vehiculo
         LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
+        LEFT JOIN cliente cl ON cl.id = lm.id_cliente
         LEFT JOIN guia ge ON ge.id = (
             SELECT g2.id
             FROM guia g2
@@ -92,13 +83,15 @@ class MuestreoData
               AND g2.momento = 'Entrada'
               AND (g2.estado IS NULL OR g2.estado != 'Eliminado')
               AND (
-                  lm.id_proveedor_minero IS NULL
-                  OR g2.id_proveedor_emisor = lm.id_proveedor_minero
-                  OR g2.id_proveedor_emisor IS NULL
+                  (lm.id_proveedor_minero IS NOT NULL AND g2.id_proveedor_emisor = lm.id_proveedor_minero)
+                  OR (lm.id_cliente IS NOT NULL AND g2.id_cliente_emisor = lm.id_cliente)
+                  OR (lm.id_proveedor_minero IS NULL AND lm.id_cliente IS NULL)
+                  OR (g2.id_proveedor_emisor IS NULL AND g2.id_cliente_emisor IS NULL)
               )
             ORDER BY
                 CASE
                     WHEN lm.id_proveedor_minero IS NOT NULL AND g2.id_proveedor_emisor = lm.id_proveedor_minero THEN 0
+                    WHEN lm.id_cliente IS NOT NULL AND g2.id_cliente_emisor = lm.id_cliente THEN 0
                     ELSE 1
                 END,
                 g2.id ASC
@@ -121,13 +114,14 @@ class MuestreoData
         foreach ($candidatos as $lote) {
             $particiones = $particionesPorLote[(int) $lote->id] ?? [];
 
-            if (! self::terminoDePesar($lote, $particiones)) {
+            if (! self::cumpleCriterioMuestreo($lote, $particiones)) {
                 continue;
             }
 
             $lote->tipo_registro = 'LOTE';
             $lote->id_particion = null;
             $lote->particion = null;
+            $lote->tipo_ingreso = $lote->unidad_tipo_ingreso ?? ($particiones[0]->unidad_tipo_ingreso ?? null);
             $lote->con_codigo_temporal = (bool) $lote->con_codigo_temporal;
             $lote->muestreo_confirmado = (bool) $lote->muestreo_confirmado;
             $lote->tiene_particion = (bool) $lote->tiene_particion;
@@ -158,25 +152,25 @@ class MuestreoData
     }
 
     /**
-     * Un lote terminó de pesar cuando:
-     *  - no tiene particiones: su propia unidad está 'Pesado' y es de recepción,
-     *  - tiene particiones: TODAS ellas viven en unidades 'Pesado' de recepción.
+     * Un lote entra a muestreo cuando:
+     *  - no tiene particiones y su propia unidad está 'Pesado', o
+     *  - fue particionado desde balanza, tiene particiones activas y TODAS
+     *    tienen `estado_pesaje = 'Pesado'`.
      *
      * @param  array<int, object>  $particiones
      */
-    private static function terminoDePesar(object $lote, array $particiones): bool
+    private static function cumpleCriterioMuestreo(object $lote, array $particiones): bool
     {
-        if (empty($particiones)) {
-            return ($lote->unidad_estado_pesaje ?? null) === EstadoPesaje::Pesado->value
-                && ($lote->unidad_tipo_ingreso ?? null) === self::TIPO_INGRESO_RECEPCION;
+        if (! (bool) $lote->tiene_particion && empty($particiones)) {
+            return ($lote->unidad_estado_pesaje ?? null) === EstadoPesaje::Pesado->value;
+        }
+
+        if (! (bool) $lote->particionado_desde_balanza || empty($particiones)) {
+            return false;
         }
 
         foreach ($particiones as $particion) {
             if (($particion->unidad_estado_pesaje ?? null) !== EstadoPesaje::Pesado->value) {
-                return false;
-            }
-
-            if (($particion->unidad_tipo_ingreso ?? null) !== self::TIPO_INGRESO_RECEPCION) {
                 return false;
             }
         }

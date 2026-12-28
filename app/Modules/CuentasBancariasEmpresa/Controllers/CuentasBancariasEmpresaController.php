@@ -23,26 +23,31 @@ class CuentasBancariasEmpresaController extends Controller
             'id_empresa' => 'required|integer',
             'id_banco' => 'required|integer',
             'moneda' => 'required|string',
-            'numero_cuenta' => ['required', 'string', 'regex:/^[0-9]{8,20}$/'],
-            'cci' => ['nullable', 'string', 'regex:/^[0-9]{20}$/'],
+            'numero_cuenta' => ['required', 'string', 'max:50', 'regex:/^[0-9]+$/'],
+            'cci' => ['nullable', 'string', 'max:50', 'regex:/^[0-9]+$/'],
             'es_para_detraccion' => 'required|boolean',
         ], [
-            'numero_cuenta.regex' => 'El número de cuenta debe tener entre 8 y 20 dígitos.',
-            'cci.regex' => 'El CCI debe tener exactamente 20 dígitos.',
+            'numero_cuenta.required' => 'El número de cuenta es obligatorio.',
+            'numero_cuenta.regex' => 'El número de cuenta debe contener solo dígitos.',
+            'numero_cuenta.max' => 'El número de cuenta no debe exceder los 50 dígitos.',
+            'cci.regex' => 'El CCI debe contener solo dígitos.',
+            'cci.max' => 'El CCI no debe exceder los 50 dígitos.',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()));
+            return response()->json(ApiResponse::error($validator->errors()->first()), 422);
         }
 
-        return response()->json(CuentasBancariasEmpresaService::crear_cuenta_bancaria(
+        $result = CuentasBancariasEmpresaService::crear_cuenta_bancaria(
             (int) $request->id_empresa,
             (int) $request->id_banco,
             $request->moneda,
             $request->numero_cuenta,
             $request->cci,
             (int) $request->es_para_detraccion
-        ));
+        );
+
+        return response()->json($result, ($result['success'] ?? false) ? 200 : 422);
     }
 
     public function editar_cuenta_bancaria(Request $request, int $id): JsonResponse
@@ -50,26 +55,31 @@ class CuentasBancariasEmpresaController extends Controller
         $validator = Validator::make($request->all(), [
             'id_banco' => 'required|integer',
             'moneda' => 'required|string',
-            'numero_cuenta' => ['required', 'string', 'regex:/^[0-9]{8,20}$/'],
-            'cci' => ['nullable', 'string', 'regex:/^[0-9]{20}$/'],
+            'numero_cuenta' => ['required', 'string', 'max:50', 'regex:/^[0-9]+$/'],
+            'cci' => ['nullable', 'string', 'max:50', 'regex:/^[0-9]+$/'],
             'es_para_detraccion' => 'required|boolean',
         ], [
-            'numero_cuenta.regex' => 'El número de cuenta debe tener entre 8 y 20 dígitos.',
-            'cci.regex' => 'El CCI debe tener exactamente 20 dígitos.',
+            'numero_cuenta.required' => 'El número de cuenta es obligatorio.',
+            'numero_cuenta.regex' => 'El número de cuenta debe contener solo dígitos.',
+            'numero_cuenta.max' => 'El número de cuenta no debe exceder los 50 dígitos.',
+            'cci.regex' => 'El CCI debe contener solo dígitos.',
+            'cci.max' => 'El CCI no debe exceder los 50 dígitos.',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()));
+            return response()->json(ApiResponse::error($validator->errors()->first()), 422);
         }
 
-        return response()->json(CuentasBancariasEmpresaService::editar_cuenta_bancaria(
+        $result = CuentasBancariasEmpresaService::editar_cuenta_bancaria(
             $id,
             (int) $request->id_banco,
             $request->moneda,
             $request->numero_cuenta,
             $request->cci,
             (int) $request->es_para_detraccion
-        ));
+        );
+
+        return response()->json($result, ($result['success'] ?? false) ? 200 : 422);
     }
 
     public function eliminar_cuenta_bancaria(Request $request, int $id): JsonResponse
@@ -84,7 +94,7 @@ class CuentasBancariasEmpresaController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(ApiResponse::error($validator->errors()->first()));
+            return response()->json(ApiResponse::error($validator->errors()->first()), 422);
         }
 
         return response()->json(CuentasBancariasEmpresaService::cambiar_estado_cuenta_bancaria(

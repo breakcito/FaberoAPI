@@ -591,6 +591,13 @@ class ValidacionDistribucionService
             $countExistentes = ValidacionDistribucionData::count_particiones($idLote);
             $esPrimera = $countExistentes === 0;
 
+            $fechaPesoInicialInput = ! empty($data['fecha_hora_peso_inicial'])
+                ? date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_inicial']))
+                : null;
+            $fechaPesoFinalInput = ! empty($data['fecha_hora_peso_final'])
+                ? date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_final']))
+                : null;
+
             $creaciones = [];
             $estadoPart = EstadoBase::Activo;
 
@@ -648,6 +655,8 @@ class ValidacionDistribucionService
                     'letra' => self::letraPara($countExistentes),
                     'idRecepcion' => $idRecepA,
                     'idTicketReasignar' => $ticketLote ? (int) $ticketLote->id : null,
+                    'fechaPesoInicial' => $lote->fecha_hora_peso_inicial ?? null,
+                    'fechaPesoFinal' => $lote->fecha_hora_peso_final ?? null,
                 ];
 
                 $idRecepB = (int) self::crearRecepcionFicticia($lote, $data, $recepcionInput)->id;
@@ -655,6 +664,8 @@ class ValidacionDistribucionService
                     'letra' => self::letraPara($countExistentes + 1),
                     'idRecepcion' => $idRecepB,
                     'idTicketReasignar' => null,
+                    'fechaPesoInicial' => $fechaPesoInicialInput,
+                    'fechaPesoFinal' => $fechaPesoFinalInput,
                 ];
             } else {
                 $recepcionInput = $data['recepcion'] ?? [];
@@ -663,6 +674,8 @@ class ValidacionDistribucionService
                     'letra' => self::letraPara($countExistentes),
                     'idRecepcion' => $idRecep,
                     'idTicketReasignar' => null,
+                    'fechaPesoInicial' => $fechaPesoInicialInput,
+                    'fechaPesoFinal' => $fechaPesoFinalInput,
                 ];
             }
 
@@ -672,13 +685,6 @@ class ValidacionDistribucionService
                 ? (float) $data['peso_neto']
                 : round($pesoInicial - $pesoFinal, 2);
 
-            $fechaPesoInicial = ! empty($data['fecha_hora_peso_inicial'])
-                ? date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_inicial']))
-                : null;
-            $fechaPesoFinal = ! empty($data['fecha_hora_peso_final'])
-                ? date('Y-m-d H:i:s', strtotime($data['fecha_hora_peso_final']))
-                : null;
-
             $idsCreadas = [];
             foreach ($creaciones as $c) {
                 $idPart = ValidacionDistribucionData::insert_particion([
@@ -687,9 +693,9 @@ class ValidacionDistribucionService
                     'correlativo' => $lote->correlativo.'-'.$c['letra'],
                     'particion' => $c['letra'],
                     'peso_inicial' => $pesoInicial,
-                    'fecha_hora_peso_inicial' => $fechaPesoInicial,
+                    'fecha_hora_peso_inicial' => $c['fechaPesoInicial'],
                     'peso_final' => $pesoFinal,
-                    'fecha_hora_peso_final' => $fechaPesoFinal,
+                    'fecha_hora_peso_final' => $c['fechaPesoFinal'],
                     'peso_neto' => $pesoNeto,
                     'estado' => $estadoPart->value,
                 ]);
