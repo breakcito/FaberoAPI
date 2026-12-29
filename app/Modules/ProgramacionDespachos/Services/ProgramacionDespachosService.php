@@ -77,7 +77,7 @@ class ProgramacionDespachosService
      * @param  array{
      *     id_cliente: int,
      *     id_punto_destino?: int|null,
-     *     id_empresa: int,
+     *     id_empresa?: int|null,
      *     detalles: array<int, array{id_lote_mineral?: int|null, id_blending?: int|null, peso_tomado?: float|int|null, codigo_preliminar?: string|null}>
      * }  $data
      * @return array<string, mixed>
@@ -86,7 +86,7 @@ class ProgramacionDespachosService
     {
         $idCliente = (int) $data['id_cliente'];
         $idPuntoDestino = ! empty($data['id_punto_destino']) ? (int) $data['id_punto_destino'] : null;
-        $idEmpresa = (int) $data['id_empresa'];
+        $idEmpresa = (int) ($data['id_empresa'] ?? 1);
         $detalles = $data['detalles'];
 
         if (empty($detalles)) {

@@ -169,13 +169,19 @@ class RecepcionUnidadesData
             }
 
             if ($esOrdenProgramacion) {
-                $sql .= ' ORDER BY COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at) DESC;';
+                $sql .= ' ORDER BY
+                    CASE
+                        WHEN ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL THEN 0
+                        ELSE 1
+                    END ASC,
+                    COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at) DESC;';
             } else {
                 $sql .= ' ORDER BY
-                    CASE ru.estado
-                        WHEN \'En Planta\' THEN 0
-                        WHEN \'Fuera de Planta\' THEN 2
-                        ELSE 1
+                    CASE
+                        WHEN ru.es_programacion = 1 AND ru.fecha_hora_ingreso IS NULL THEN 0
+                        WHEN ru.estado = \'En Planta\' THEN 1
+                        WHEN ru.estado = \'Fuera de Planta\' THEN 3
+                        ELSE 2
                     END ASC,
                     COALESCE(ru.fecha_hora_ingreso, ru.fecha_estimada_llegada, ru.created_at) DESC;';
             }
@@ -1084,10 +1090,14 @@ class RecepcionUnidadesData
                     );
                 }
 
+                $idEmpresaEmisora = $g['emisor'] === 'Empresa'
+                    ? (! empty($g['id_empresa_emisora']) ? (int) $g['id_empresa_emisora'] : 1)
+                    : $g['id_empresa_emisora'];
+
                 $payload = [
                     'momento' => $momento,
                     'emisor' => $g['emisor'],
-                    'id_empresa_emisora' => $g['id_empresa_emisora'],
+                    'id_empresa_emisora' => $idEmpresaEmisora,
                     'id_cliente_emisor' => $g['id_cliente_emisor'],
                     'id_proveedor_emisor' => $g['id_proveedor_emisor'],
                     'guia_remitente' => $g['guia_remitente'] !== '' ? $g['guia_remitente'] : null,

@@ -5,6 +5,7 @@ namespace App\Modules\ProgramacionDespachos\Services;
 use App\Modules\ProgramacionDespachos\Data\GuiaSegundoTramoData;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\EstadoGuiaPrimerTramo;
+use App\Shared\Enums\_Generic\MotivoTraslado;
 use App\Shared\Enums\_Generic\TipoRemitente;
 use App\Shared\Helpers\ArchivoHelper;
 use App\Shared\Responses\ApiResponse;
@@ -93,7 +94,7 @@ class GuiaSegundoTramoService
             }
         } else {
             $emisor = 'Empresa';
-            $idEmpresaEmisora = $contexto['id_empresa'];
+            $idEmpresaEmisora = ! empty($contexto['id_empresa']) ? (int) $contexto['id_empresa'] : 1;
         }
 
         return [
@@ -149,6 +150,9 @@ class GuiaSegundoTramoService
                     ? (int) $data['id_punto_destino']
                     : $contexto['id_punto_destino'];
 
+                $guiaRemitente = trim((string) ($data['guia_remitente'] ?? ''));
+                $guiaTransportista = trim((string) ($data['guia_transportista'] ?? ''));
+
                 $payload = [
                     'id_empleado_registro' => $idEmpleadoRegistro,
                     'id_recepcion_unidad' => $idRecepcionUnidad,
@@ -163,12 +167,14 @@ class GuiaSegundoTramoService
                     'peso_guia_remision' => isset($data['peso_guia_remision']) ? (float) $data['peso_guia_remision'] : 0,
                     'peso_vehicular_total' => isset($data['peso_vehicular_total']) ? (float) $data['peso_vehicular_total'] : 0,
                     'con_no_conformidad' => 0,
-                    'motivo_traslado' => $data['motivo_traslado'],
+                    'motivo_traslado' => ! empty($data['motivo_traslado'])
+                        ? (string) $data['motivo_traslado']
+                        : MotivoTraslado::VentaSujetaConfirmacion->value,
                     'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
                     'fecha_emision' => $data['fecha_emision'] ?? null,
                     'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
-                    'guia_remitente' => $data['guia_remitente'] ?? null,
-                    'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
+                    'guia_remitente' => $guiaRemitente !== '' ? $guiaRemitente : null,
+                    'guia_transportista' => $sinGuiaTransportista || $guiaTransportista === '' ? null : $guiaTransportista,
                     'sin_guia_transportista' => $sinGuiaTransportista ? 1 : 0,
                     'documentos' => json_encode($documentos),
                     'created_at' => now()->toDateTimeString(),
@@ -227,17 +233,22 @@ class GuiaSegundoTramoService
                     ? (! empty($data['id_punto_destino']) ? (int) $data['id_punto_destino'] : null)
                     : ($guiaPrevio['id_punto_destino'] ?? $contexto['id_punto_destino']);
 
+                $guiaRemitente = trim((string) ($data['guia_remitente'] ?? ''));
+                $guiaTransportista = trim((string) ($data['guia_transportista'] ?? ''));
+
                 $updates = [
                     'id_punto_destino' => $idPuntoDestino,
                     'emisor' => $emisorData['emisor'],
                     'id_empresa_emisora' => $emisorData['id_empresa_emisora'],
                     'id_cliente_emisor' => $emisorData['id_cliente_emisor'],
-                    'motivo_traslado' => $data['motivo_traslado'],
+                    'motivo_traslado' => ! empty($data['motivo_traslado'])
+                        ? (string) $data['motivo_traslado']
+                        : MotivoTraslado::VentaSujetaConfirmacion->value,
                     'fecha_inicio_traslado' => $data['fecha_inicio_traslado'] ?? null,
                     'fecha_emision' => $data['fecha_emision'] ?? null,
                     'fecha_en_planta' => $data['fecha_en_planta'] ?? null,
-                    'guia_remitente' => $data['guia_remitente'] ?? null,
-                    'guia_transportista' => $sinGuiaTransportista ? null : ($data['guia_transportista'] ?? null),
+                    'guia_remitente' => $guiaRemitente !== '' ? $guiaRemitente : null,
+                    'guia_transportista' => $sinGuiaTransportista || $guiaTransportista === '' ? null : $guiaTransportista,
                     'sin_guia_transportista' => $sinGuiaTransportista ? 1 : 0,
                     'documentos' => json_encode($documentos),
                 ];

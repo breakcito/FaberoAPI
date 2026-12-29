@@ -127,6 +127,8 @@ class ProgramarRecepcionService
         array $guiasArchivos = [],
         ?array $proveedores = null,
         ?array $clientes = null,
+        ?array $guiasSalida = null,
+        array $guiasSalidaArchivos = [],
     ): array {
         $recepcionActual = ProgramarRecepcionData::get_programacion_by_id($id);
         if (! $recepcionActual) {
@@ -161,6 +163,18 @@ class ProgramarRecepcionService
             );
             if (! ($resGuias['success'] ?? false)) {
                 return $resGuias;
+            }
+        }
+
+        if ($guiasSalida !== null) {
+            $resGuiasSalida = RecepcionUnidadesService::set_guias_salida(
+                $id,
+                $guiasSalida,
+                $idEmpleadoRecepcion,
+                $guiasSalidaArchivos,
+            );
+            if (! ($resGuiasSalida['success'] ?? false)) {
+                return $resGuiasSalida;
             }
         }
 
@@ -272,6 +286,18 @@ class ProgramarRecepcionService
                     continue;
                 }
 
+                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
+                $documentos = self::resolver_documentos_guia($entrada, $archivos);
+
+                if (($entrada['momento'] ?? '') === 'Salida') {
+                    $guiaSalida = self::armar_guia_despacho($entrada, 1, $documentos);
+                    if (self::guia_tiene_datos($guiaSalida)) {
+                        $data['guias'][] = $guiaSalida;
+                    }
+
+                    continue;
+                }
+
                 $idProveedor = (int) ($entrada['id_proveedor_emisor'] ?? $entrada['id_proveedor'] ?? 0);
                 if ($idProveedor <= 0) {
                     continue;
@@ -280,8 +306,6 @@ class ProgramarRecepcionService
                     continue;
                 }
 
-                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
-                $documentos = self::resolver_documentos_guia($entrada, $archivos);
                 $guiaRow = self::armar_guia_entrada($entrada, $idProveedor, $documentos);
                 $data['guias'][] = $guiaRow;
                 $proveedoresConGuia[$idProveedor] = true;
@@ -303,6 +327,18 @@ class ProgramarRecepcionService
                     continue;
                 }
 
+                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
+                $documentos = self::resolver_documentos_guia($entrada, $archivos);
+
+                if (($entrada['momento'] ?? '') === 'Salida') {
+                    $guiaSalida = self::armar_guia_despacho($entrada, 1, $documentos);
+                    if (self::guia_tiene_datos($guiaSalida)) {
+                        $data['guias'][] = $guiaSalida;
+                    }
+
+                    continue;
+                }
+
                 $idCliente = (int) ($entrada['id_cliente_emisor'] ?? $entrada['id_cliente'] ?? 0);
                 if ($idCliente <= 0) {
                     continue;
@@ -311,8 +347,6 @@ class ProgramarRecepcionService
                     continue;
                 }
 
-                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
-                $documentos = self::resolver_documentos_guia($entrada, $archivos);
                 $data['guias'][] = self::armar_guia_entrada_cliente($entrada, $idCliente, $documentos);
                 $clientesConGuia[$idCliente] = true;
             }
@@ -356,6 +390,7 @@ class ProgramarRecepcionService
             }
 
             $idEmpresaEmisora = ! empty($despacho->id_empresa) ? (int) $despacho->id_empresa : 1;
+            $tieneGuiaSalida = false;
 
             foreach ($guiasCrudas as $indice => $entrada) {
                 if (! is_array($entrada)) {
@@ -364,16 +399,45 @@ class ProgramarRecepcionService
 
                 $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
                 $documentos = self::resolver_documentos_guia($entrada, $archivos);
+
+                if (($entrada['momento'] ?? '') === 'Entrada') {
+                    $guiaEntrada = self::armar_guia_entrada_empresa($entrada, $idEmpresaEmisora, $documentos);
+                    if (self::guia_tiene_datos($guiaEntrada)) {
+                        $data['guias'][] = $guiaEntrada;
+                    }
+
+                    continue;
+                }
+
                 $data['guias'][] = self::armar_guia_despacho($entrada, $idEmpresaEmisora, $documentos);
+                $tieneGuiaSalida = true;
             }
 
             // Garantizar al menos 1 registro de guía de salida para el despacho.
-            if (empty($data['guias'])) {
+            if (! $tieneGuiaSalida) {
                 $data['guias'][] = self::armar_guia_despacho(
                     ['id_punto_destino' => $despacho->id_punto_destino ?? null],
                     $idEmpresaEmisora,
                     self::resolver_documentos_guia([], [])
                 );
+            }
+        } else {
+            // Sin tipo_ingreso definido: guardar cualquier guía de entrada/salida con datos asignada a Empresa (id = 1).
+            foreach ($guiasCrudas as $indice => $entrada) {
+                if (! is_array($entrada)) {
+                    continue;
+                }
+
+                $archivos = is_array($archivosPorIndice[$indice] ?? null) ? $archivosPorIndice[$indice] : [];
+                $documentos = self::resolver_documentos_guia($entrada, $archivos);
+                $esSalida = ($entrada['momento'] ?? '') === 'Salida';
+                $guiaRow = $esSalida
+                    ? self::armar_guia_despacho($entrada, 1, $documentos)
+                    : self::armar_guia_entrada_empresa($entrada, 1, $documentos);
+
+                if (self::guia_tiene_datos($guiaRow)) {
+                    $data['guias'][] = $guiaRow;
+                }
             }
         }
 
@@ -430,6 +494,36 @@ class ProgramarRecepcionService
             'id_cliente_emisor' => $idCliente,
             'id_proveedor_emisor' => null,
             'id_punto_origen' => ! empty($entrada['id_punto_origen']) ? (int) $entrada['id_punto_origen'] : null,
+            'id_punto_destino' => null,
+            'id_concesion' => null,
+            'peso_guia_remision' => isset($entrada['peso_guia_remision']) && $entrada['peso_guia_remision'] !== '' ? (float) $entrada['peso_guia_remision'] : 0,
+            'motivo_traslado' => MotivoTraslado::VentaSujetaConfirmacion->value,
+            'fecha_emision' => ! empty($entrada['fecha_emision']) ? substr((string) $entrada['fecha_emision'], 0, 10) : null,
+            'fecha_inicio_traslado' => ! empty($entrada['fecha_inicio_traslado']) ? substr((string) $entrada['fecha_inicio_traslado'], 0, 10) : null,
+            'guia_remitente' => $guiaRemitente,
+            'guia_transportista' => $guiaTransportista,
+            'documentos' => $documentos,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $entrada
+     * @param  array<string, mixed>  $documentos
+     * @return array<string, mixed>
+     */
+    private static function armar_guia_entrada_empresa(array $entrada, int $idEmpresaEmisora, array $documentos): array
+    {
+        $guiaRemitente = strtoupper(trim((string) ($entrada['guia_remitente'] ?? '')));
+        $guiaTransportista = strtoupper(trim((string) ($entrada['guia_transportista'] ?? '')));
+
+        return [
+            'id' => ! empty($entrada['id']) ? (int) $entrada['id'] : null,
+            'momento' => 'Entrada',
+            'emisor' => 'Empresa',
+            'id_empresa_emisora' => $idEmpresaEmisora,
+            'id_cliente_emisor' => null,
+            'id_proveedor_emisor' => null,
+            'id_punto_origen' => null,
             'id_punto_destino' => null,
             'id_concesion' => null,
             'peso_guia_remision' => isset($entrada['peso_guia_remision']) && $entrada['peso_guia_remision'] !== '' ? (float) $entrada['peso_guia_remision'] : 0,

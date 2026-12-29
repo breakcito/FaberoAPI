@@ -3085,16 +3085,17 @@ class RecepcionMineralData
             ->all();
 
         if (! empty($guiasIds)) {
+            $esDespacho = $nuevoTipoIngreso === 'Despacho de Mineral';
             $updateGuia = [
                 'id_proveedor_emisor' => null,
                 'id_cliente_emisor' => null,
-                'id_empresa_emisora' => null,
+                'id_empresa_emisora' => $esDespacho ? 1 : null,
                 'id_punto_origen' => null,
                 'id_punto_destino' => null,
                 'id_concesion' => null,
-                'emisor' => null,
+                'emisor' => $esDespacho ? 'Empresa' : null,
                 'motivo_traslado' => null,
-                'momento' => $nuevoTipoIngreso === 'Despacho de Mineral' ? 'Salida' : 'Entrada',
+                'momento' => $esDespacho ? 'Salida' : 'Entrada',
             ];
             if (Schema::hasColumn('guia', 'campos_bloqueados')) {
                 $updateGuia['campos_bloqueados'] = null;

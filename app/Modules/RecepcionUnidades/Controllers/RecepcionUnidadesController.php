@@ -206,6 +206,7 @@ class RecepcionUnidadesController extends Controller
         $datos['proveedores'] = self::decodificar_lista_int($request->input('proveedores'));
         $datos['clientes'] = self::decodificar_lista_int($request->input('clientes'));
         $datos['guias'] = self::decodificar_guias($request->input('guias'));
+        $datos['guias_salida'] = self::decodificar_guias($request->input('guias_salida'));
 
         if ($request->has('ya_salio')) {
             $datos['ya_salio'] = filter_var($request->input('ya_salio'), FILTER_VALIDATE_BOOLEAN);
@@ -233,7 +234,7 @@ class RecepcionUnidadesController extends Controller
             'evidencias.*' => 'file',
             'id_sucursal' => 'required|integer|exists:sucursal,id',
             'id_motivo_ingreso' => 'nullable|integer|exists:motivo_ingreso,id',
-        ], self::reglas_guias('guias', false)));
+        ], self::reglas_guias('guias', false), self::reglas_guias('guias_salida', false)));
 
         if ($validator->fails()) {
             throw new ValidationException($validator);
@@ -265,6 +266,8 @@ class RecepcionUnidadesController extends Controller
             'clientes' => $datos['clientes'],
             'guias' => $datos['guias'],
             'guias_archivos' => $request->file('guias_archivos', []),
+            'guias_salida' => $datos['guias_salida'],
+            'guias_salida_archivos' => $request->file('guias_salida_archivos', []),
             'tipo_ingreso' => $request->input('tipo_ingreso') ?: null,
             'estado_ingreso' => $request->input('estado_ingreso'),
             'fecha_hora_ingreso' => $request->input('fecha_hora_ingreso'),

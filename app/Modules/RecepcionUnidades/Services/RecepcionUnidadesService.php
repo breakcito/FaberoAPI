@@ -270,6 +270,28 @@ class RecepcionUnidadesService
             $data['guias'] = [];
         }
 
+        // Guías de salida opcionales al registrar el ingreso directo.
+        $guiasSalidaCrudas = is_array($data['guias_salida'] ?? null) ? $data['guias_salida'] : [];
+        $guiasSalidaArchivos = is_array($data['guias_salida_archivos'] ?? null) ? $data['guias_salida_archivos'] : [];
+        $guiasSalidaResueltas = self::resolver_archivos_guias($guiasSalidaCrudas, $guiasSalidaArchivos);
+        $guiasSalidaConDatos = array_values(array_filter(
+            $guiasSalidaResueltas,
+            static function (array $g): bool {
+                return trim((string) ($g['guia_remitente'] ?? '')) !== ''
+                    || trim((string) ($g['guia_transportista'] ?? '')) !== ''
+                    || ! empty($g['guia_remitente_archivo'])
+                    || ! empty($g['guia_transportista_archivo']);
+            }
+        ));
+        $guiasSalidaNormalizadas = [];
+        if (! empty($guiasSalidaConDatos)) {
+            try {
+                $guiasSalidaNormalizadas = RecepcionUnidadesData::preparar_guias($guiasSalidaConDatos, 'Salida');
+            } catch (\InvalidArgumentException $e) {
+                return ApiResponse::error($e->getMessage(), 422);
+            }
+        }
+
         $evidenciasGuardadas = [];
         if (! empty($archivos)) {
             $evidenciasGuardadas = ArchivoHelper::guardarArchivos('recepciones', $archivos);
@@ -277,8 +299,16 @@ class RecepcionUnidadesService
         $data['evidencias'] = $evidenciasGuardadas;
 
         try {
-            $id = DB::transaction(function () use ($data, $visitaData): int {
+            $id = DB::transaction(function () use ($data, $visitaData, $guiasSalidaNormalizadas): int {
                 $recepcionId = RecepcionUnidadesData::crear_recepcion($data);
+
+                if (! empty($guiasSalidaNormalizadas)) {
+                    RecepcionUnidadesData::reemplazar_guias_salida(
+                        $recepcionId,
+                        $guiasSalidaNormalizadas,
+                        (int) $data['id_empleado_registro'],
+                    );
+                }
 
                 $visitantesValidos = array_filter($visitaData['visitantes'] ?? [], function ($v) {
                     $nombre = trim($v['nombre'] ?? '');

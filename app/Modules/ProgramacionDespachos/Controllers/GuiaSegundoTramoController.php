@@ -26,11 +26,11 @@ class GuiaSegundoTramoController extends Controller
     public function crear_guia(Request $request, int $id): JsonResponse
     {
         $validated = $request->validate([
-            'motivo_traslado' => ['required', 'string', Rule::enum(MotivoTraslado::class)],
+            'motivo_traslado' => ['nullable', 'string', Rule::enum(MotivoTraslado::class)],
             'fecha_inicio_traslado' => 'nullable|date',
             'fecha_emision' => 'nullable|date',
             'fecha_en_planta' => 'nullable|date',
-            'guia_remitente' => 'required|string|max:20',
+            'guia_remitente' => 'nullable|string|max:20',
             'guia_transportista' => 'nullable|string|max:20',
             'sin_guia_transportista' => 'nullable|boolean',
             'id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
@@ -45,13 +45,6 @@ class GuiaSegundoTramoController extends Controller
         ]);
 
         $sinGuiaTransportista = $request->boolean('sin_guia_transportista');
-
-        if (! $sinGuiaTransportista) {
-            $request->validate([
-                'guia_transportista' => 'required|string|max:20',
-            ]);
-            $validated['guia_transportista'] = $request->input('guia_transportista');
-        }
 
         $archivos = [
             'guia_remitente' => $request->hasFile('documento_guia_remitente')
@@ -74,11 +67,11 @@ class GuiaSegundoTramoController extends Controller
     public function actualizar_guia(Request $request, int $id, int $idGuia): JsonResponse
     {
         $validated = $request->validate([
-            'motivo_traslado' => ['required', 'string', Rule::enum(MotivoTraslado::class)],
+            'motivo_traslado' => ['nullable', 'string', Rule::enum(MotivoTraslado::class)],
             'fecha_inicio_traslado' => 'nullable|date',
             'fecha_emision' => 'nullable|date',
             'fecha_en_planta' => 'nullable|date',
-            'guia_remitente' => 'required|string|max:20',
+            'guia_remitente' => 'nullable|string|max:20',
             'guia_transportista' => 'nullable|string|max:20',
             'sin_guia_transportista' => 'nullable|boolean',
             'id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
@@ -94,13 +87,6 @@ class GuiaSegundoTramoController extends Controller
         ]);
 
         $sinGuiaTransportista = $request->boolean('sin_guia_transportista');
-
-        if (! $sinGuiaTransportista) {
-            $request->validate([
-                'guia_transportista' => 'required|string|max:20',
-            ]);
-            $validated['guia_transportista'] = $request->input('guia_transportista');
-        }
 
         $archivos = [
             'guia_remitente' => $request->hasFile('documento_guia_remitente')

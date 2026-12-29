@@ -476,6 +476,8 @@ class ProgramarRecepcionData
                     self::sync_clientes_recepcion($id, $clientes);
                 }
                 self::sync_guias($id, $guias, $idEmpleadoAutoriza);
+            } elseif (! empty($guias)) {
+                self::sync_guias($id, $guias, $idEmpleadoAutoriza);
             }
 
             return $id;
@@ -543,9 +545,7 @@ class ProgramarRecepcionData
         $clientesNuevos = in_array($tipoIngreso, [self::TIPO_OTROS_SERVICIOS, self::TIPO_DESPACHO_MINERAL], true)
             ? self::normalizar_ids($data['clientes'] ?? [])
             : [];
-        $guiasNuevas = in_array($tipoIngreso, [self::TIPO_RECEPCION_MINERAL, self::TIPO_OTROS_SERVICIOS, self::TIPO_DESPACHO_MINERAL], true)
-            ? (is_array($data['guias'] ?? null) ? $data['guias'] : [])
-            : [];
+        $guiasNuevas = is_array($data['guias'] ?? null) ? $data['guias'] : [];
 
         $proveedoresAnteriores = RecepcionUnidadesData::get_proveedores_recepcion($id);
         foreach (self::diff_proveedores($proveedoresAnteriores, $proveedoresNuevos) as $cambio) {
@@ -1079,7 +1079,11 @@ class ProgramarRecepcionData
             $camposBloqueados = CamposBloqueadosHelper::calcularGuia($payload, $docsGuia);
             $payload['campos_bloqueados'] = ! empty($camposBloqueados) ? json_encode($camposBloqueados) : null;
 
-            if ($idGuia !== null && in_array($idGuia, $idsExistentes, true)) {
+            if (
+                $idGuia !== null
+                && in_array($idGuia, $idsExistentes, true)
+                && ! in_array($idGuia, $idsConservados, true)
+            ) {
                 DB::table('guia')->where('id', $idGuia)->update($payload);
                 $idsConservados[] = $idGuia;
             } else {

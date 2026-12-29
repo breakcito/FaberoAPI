@@ -54,7 +54,7 @@ class ProgramacionDespachosController extends Controller
         $validator = Validator::make($request->all(), [
             'id_cliente' => 'required|integer|exists:cliente,id',
             'id_punto_destino' => 'nullable|integer|exists:punto_guia,id',
-            'id_empresa' => 'required|integer',
+            'id_empresa' => 'nullable|integer',
             'detalles' => 'required|array|min:1',
             'detalles.*.id_lote_mineral' => 'nullable|integer',
             'detalles.*.id_blending' => 'nullable|integer',

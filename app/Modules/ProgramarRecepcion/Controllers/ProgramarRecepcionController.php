@@ -165,6 +165,12 @@ class ProgramarRecepcionController extends Controller
             $guiasArchivos = [];
         }
 
+        $guiasSalida = $request->has('guias_salida') ? self::decodificar_guias($request->input('guias_salida')) : null;
+        $guiasSalidaArchivos = $request->file('guias_salida_archivos', []);
+        if (! is_array($guiasSalidaArchivos)) {
+            $guiasSalidaArchivos = [];
+        }
+
         return response()->json(ProgramarRecepcionService::confirmar_programacion(
             $id,
             (int) $authUser->id_empleado,
@@ -175,6 +181,8 @@ class ProgramarRecepcionController extends Controller
             $guiasArchivos,
             $proveedores,
             $clientes,
+            $guiasSalida,
+            $guiasSalidaArchivos,
         ));
     }
 
@@ -257,6 +265,7 @@ class ProgramarRecepcionController extends Controller
             'clientes.*' => 'integer|exists:cliente,id',
             'guias' => 'nullable|array',
             'guias.*.id' => 'nullable|integer',
+            'guias.*.momento' => ['nullable', 'string', Rule::in(['Entrada', 'Salida'])],
             'guias.*.id_proveedor' => 'nullable|integer|exists:proveedor,id',
             'guias.*.id_proveedor_emisor' => 'nullable|integer|exists:proveedor,id',
             'guias.*.id_cliente' => 'nullable|integer|exists:cliente,id',
