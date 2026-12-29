@@ -175,7 +175,7 @@ class ValorizacionCompraService
                         'maquila' => $eco['maquila'],
                         'consumo' => $eco['consumo'],
                         'factor' => $eco['factor'],
-                        'precio_por_tonelada' => round($eco['ptn'], 6),
+                        'precio_por_tonelada' => $eco['ptn'],
                         'monto_penalidad' => $eco['monto_penalidad'],
                         'monto_flete' => $eco['monto_flete'],
                         'descuento' => $eco['descuento'],
@@ -637,7 +637,7 @@ class ValorizacionCompraService
                         'maquila' => $eco['maquila'],
                         'consumo' => $eco['consumo'],
                         'factor' => $eco['factor'],
-                        'precio_por_tonelada' => round($eco['ptn'], 6),
+                        'precio_por_tonelada' => $eco['ptn'],
                         'monto_penalidad' => $eco['monto_penalidad'],
                         'monto_flete' => $eco['monto_flete'],
                         'descuento' => $eco['descuento'],
@@ -1213,7 +1213,7 @@ class ValorizacionCompraService
         $montoFlete = (float) ($det['monto_flete'] ?? 0);
 
         $ptn = ((($inter - $desInter) * $ley * $recFraccion) - $maquila - $consumo - $montoPenalidad - $montoFlete) * $factor;
-        $subtotal = round($ptn * $tmsTon, 2);
+        $subtotal = $ptn * $tmsTon;
 
         return [
             'es_sin_valor_comercial' => false,

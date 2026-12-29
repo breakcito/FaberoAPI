@@ -80,6 +80,23 @@ class AuxController extends Controller
     }
 
     /**
+     * Registrar un nuevo cliente desde servicios auxiliares.
+     */
+    public function crear_cliente(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'ruc' => 'required|string|max:11',
+            'razon_social' => 'required|string|max:255',
+            'direccion' => 'nullable|string|max:255',
+            'telefono' => 'nullable|string|max:50',
+            'correo' => 'nullable|email|max:100',
+            'para_venta_mineral' => 'nullable|boolean',
+        ]);
+
+        return response()->json(ClientesService::crear_cliente($validated));
+    }
+
+    /**
      * Obtener proveedores habilitados
      */
     public function get_proveedores(Request $request): JsonResponse
@@ -96,6 +113,24 @@ class AuxController extends Controller
         );
 
         return response()->json($result);
+    }
+
+    /**
+     * Registrar un nuevo proveedor desde servicios auxiliares.
+     */
+    public function crear_proveedor(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'tipo_entidad' => 'nullable|string|max:64',
+            'ruc' => 'nullable|string|max:20',
+            'dni' => 'nullable|string|max:20',
+            'razon_social' => 'required|string|max:255',
+            'direccion' => 'nullable|string|max:255',
+            'telefono' => 'nullable|string|max:20',
+            'correo' => 'nullable|email|max:64',
+        ]);
+
+        return response()->json(ProveedoresService::crear_proveedor($validated));
     }
 
     public function get_empresas(Request $request): JsonResponse
@@ -516,6 +551,62 @@ class AuxController extends Controller
     }
 
     /**
+     * Asociar una concesión existente a un proveedor.
+     */
+    public function asociar_concesion_proveedor(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'id_proveedor' => 'required|integer',
+            'id_concesion' => 'required|integer',
+        ]);
+
+        return response()->json(ValorizacionCompraAuxService::asociar_concesion_proveedor(
+            (int) $validated['id_proveedor'],
+            (int) $validated['id_concesion']
+        ));
+    }
+
+    /**
+     * Obtener contactos de un proveedor.
+     */
+    public function get_contactos_proveedor(Request $request): JsonResponse
+    {
+        $request->validate([
+            'id_proveedor' => 'required|integer',
+        ]);
+
+        return response()->json(ValorizacionCompraAuxService::get_contactos_proveedor(
+            (int) $request->query('id_proveedor')
+        ));
+    }
+
+    /**
+     * Registrar un nuevo contacto para un proveedor.
+     */
+    public function crear_contacto_proveedor(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'id_proveedor' => 'required|integer',
+            'nombre_completo' => 'required|string|max:150',
+            'dni' => 'nullable|string|max:20',
+            'telefono' => 'nullable|string|max:30',
+            'correo' => 'nullable|email|max:150',
+        ]);
+
+        $authUser = $request->attributes->get('auth_user');
+        $idEmpleado = (int) ($authUser?->id_empleado ?? auth()->id() ?? 1);
+
+        return response()->json(ValorizacionCompraAuxService::crear_contacto_proveedor(
+            (int) $validated['id_proveedor'],
+            $idEmpleado,
+            trim($validated['nombre_completo']),
+            isset($validated['dni']) && trim($validated['dni']) !== '' ? trim($validated['dni']) : null,
+            isset($validated['telefono']) && trim($validated['telefono']) !== '' ? trim($validated['telefono']) : null,
+            isset($validated['correo']) && trim($validated['correo']) !== '' ? trim($validated['correo']) : null,
+        ));
+    }
+
+    /**
      * Obtener cuentas bancarias de un proveedor
      */
     public function get_cuentas_bancarias_proveedor(Request $request): JsonResponse
@@ -526,6 +617,30 @@ class AuxController extends Controller
         }
 
         return response()->json(ValorizacionCompraAuxService::get_cuentas_bancarias_proveedor($idProveedor));
+    }
+
+    /**
+     * Registrar una nueva cuenta bancaria para un proveedor.
+     */
+    public function crear_cuenta_bancaria_proveedor(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'id_proveedor' => 'required|integer',
+            'id_banco' => 'required|integer',
+            'moneda' => 'required|string|max:30',
+            'numero_cuenta' => 'required|string|max:50',
+            'cci' => 'nullable|string|max:50',
+            'es_para_detraccion' => 'nullable|boolean',
+        ]);
+
+        return response()->json(ValorizacionCompraAuxService::crear_cuenta_bancaria_proveedor(
+            (int) $validated['id_proveedor'],
+            (int) $validated['id_banco'],
+            trim($validated['moneda']),
+            trim($validated['numero_cuenta']),
+            isset($validated['cci']) && trim($validated['cci']) !== '' ? trim($validated['cci']) : null,
+            ! empty($validated['es_para_detraccion']) ? 1 : 0
+        ));
     }
 
     /**

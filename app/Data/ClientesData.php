@@ -2,6 +2,7 @@
 
 namespace App\Data;
 
+use App\Models\Cliente;
 use App\Shared\Enums\_Generic\EstadoBase;
 use App\Shared\Enums\_Generic\TipoPuntoGuia;
 use Illuminate\Support\Facades\DB;
@@ -93,5 +94,38 @@ class ClientesData
         }
 
         return $rows;
+    }
+
+    /**
+     * Verificar si ya existe un cliente registrado con el RUC indicado.
+     */
+    public static function existe_ruc(string $ruc): bool
+    {
+        return Cliente::where('ruc', $ruc)->exists();
+    }
+
+    /**
+     * Registrar un nuevo cliente.
+     *
+     * @param  array{
+     *   ruc: string,
+     *   razon_social: string,
+     *   direccion?: string|null,
+     *   telefono?: string|null,
+     *   correo?: string|null,
+     *   para_venta_mineral?: bool|null
+     * }  $data
+     */
+    public static function crear_cliente(array $data): int
+    {
+        return Cliente::insertGetId([
+            'ruc' => $data['ruc'],
+            'razon_social' => $data['razon_social'],
+            'direccion' => $data['direccion'] ?? null,
+            'telefono' => $data['telefono'] ?? null,
+            'correo' => $data['correo'] ?? null,
+            'para_venta_mineral' => ! empty($data['para_venta_mineral']) ? 1 : 0,
+            'estado' => EstadoBase::Activo->value,
+        ]);
     }
 }

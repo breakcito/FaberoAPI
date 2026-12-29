@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Data\ValorizacionCompraAuxData;
+use App\Modules\CuentasBancariasProveedor\Services\CuentasBancariasProveedorService;
+use App\Modules\Proveedores\Services\ProveedoresService;
 use App\Shared\Responses\ApiResponse;
 
 class ValorizacionCompraAuxService
@@ -24,11 +26,69 @@ class ValorizacionCompraAuxService
     }
 
     /**
+     * Asociar una concesión existente a un proveedor.
+     */
+    public static function asociar_concesion_proveedor(int $idProveedor, int $idConcesion): array
+    {
+        return ProveedoresService::asociar_concesion($idProveedor, $idConcesion);
+    }
+
+    /**
+     * Obtener contactos registrados de un proveedor.
+     */
+    public static function get_contactos_proveedor(int $idProveedor): array
+    {
+        return ProveedoresService::get_contactos($idProveedor);
+    }
+
+    /**
+     * Registrar un nuevo contacto para un proveedor.
+     */
+    public static function crear_contacto_proveedor(
+        int $idProveedor,
+        int $idEmpleadoRegistro,
+        string $nombreCompleto,
+        ?string $dni,
+        ?string $telefono,
+        ?string $correo
+    ): array {
+        return ProveedoresService::crear_contacto(
+            $idProveedor,
+            $idEmpleadoRegistro,
+            $nombreCompleto,
+            $dni,
+            $telefono,
+            $correo
+        );
+    }
+
+    /**
      * Obtener cuentas bancarias (ordinarias y detracción) de un proveedor
      */
     public static function get_cuentas_bancarias_proveedor(int $idProveedor): array
     {
         return ValorizacionCompraAuxData::get_cuentas_bancarias_proveedor($idProveedor);
+    }
+
+    /**
+     * Registrar una cuenta bancaria para un proveedor.
+     */
+    public static function crear_cuenta_bancaria_proveedor(
+        int $idProveedor,
+        int $idBanco,
+        string $moneda,
+        string $numeroCuenta,
+        ?string $cci,
+        int $esParaDetraccion
+    ): array {
+        return CuentasBancariasProveedorService::crear_cuenta_bancaria(
+            $idProveedor,
+            $idBanco,
+            $moneda,
+            $numeroCuenta,
+            $cci,
+            $esParaDetraccion
+        );
     }
 
     /**

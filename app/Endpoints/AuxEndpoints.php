@@ -14,9 +14,11 @@ Route::middleware('auth.jwt.custom')->group(function () {
 
         // proveedores
         Route::get('/proveedores', [AuxController::class, 'get_proveedores']);
+        Route::post('/proveedores', [AuxController::class, 'crear_proveedor']);
 
         // clientes
         Route::get('/clientes', [AuxController::class, 'get_clientes']);
+        Route::post('/clientes', [AuxController::class, 'crear_cliente']);
 
         // empresas
         Route::get('/empresas', [AuxController::class, 'get_empresas']);
@@ -79,7 +81,11 @@ Route::middleware('auth.jwt.custom')->group(function () {
         // valorizacion compra auxiliares
         Route::get('/proveedores-valorizacion', [AuxController::class, 'get_proveedores_valorizacion']);
         Route::get('/concesiones-proveedor', [AuxController::class, 'get_concesiones_proveedor']);
+        Route::post('/concesiones-proveedor', [AuxController::class, 'asociar_concesion_proveedor']);
+        Route::get('/contactos-proveedor', [AuxController::class, 'get_contactos_proveedor']);
+        Route::post('/contactos-proveedor', [AuxController::class, 'crear_contacto_proveedor']);
         Route::get('/cuentas-bancarias-proveedor', [AuxController::class, 'get_cuentas_bancarias_proveedor']);
+        Route::post('/cuentas-bancarias-proveedor', [AuxController::class, 'crear_cuenta_bancaria_proveedor']);
         Route::get('/anticipos-proveedor', [AuxController::class, 'get_anticipos_proveedor']);
         Route::get('/lotes-disponibles-valorizacion', [AuxController::class, 'get_lotes_disponibles_valorizacion']);
         Route::get('/valorizaciones-aprobadas-proveedor', [AuxController::class, 'get_valorizaciones_aprobadas_por_proveedor']);
