@@ -137,6 +137,7 @@ class ValorizacionCompraService
                 ]);
 
                 // Guardar detalles de lotes
+                $gruposCache = [];
                 foreach ($detalles as $det) {
                     $idLote = (int) $det['id_lote_mineral'];
                     $lote = $lotesResueltos[$idLote]['lote'] ?? ValorizacionCompraData::find_lote_mineral($idLote);
@@ -145,7 +146,10 @@ class ValorizacionCompraService
                     }
 
                     $idGrupo = ! empty($det['id_grupo_analisis']) ? (int) $det['id_grupo_analisis'] : null;
-                    $grupo = $idGrupo ? ValorizacionCompraData::get_grupo_analisis($idGrupo) : null;
+                    if ($idGrupo !== null && ! array_key_exists($idGrupo, $gruposCache)) {
+                        $gruposCache[$idGrupo] = ValorizacionCompraData::get_grupo_analisis($idGrupo);
+                    }
+                    $grupo = $idGrupo !== null ? $gruposCache[$idGrupo] : null;
 
                     $eco = self::calcularEconomiaDetalle($det, $grupo, $lote);
                     $elementoEnum = ElementoQuimicoValorizacion::tryFrom($eco['elemento']) ?? ElementoQuimicoValorizacion::Oro;

@@ -80,15 +80,27 @@ class ValorizacionCompraData
         $anio = $item->created_at ? $item->created_at->format('y') : date('y');
         $correlativoCalculado = $item->correlativo ?? "{$anio}-VAL-".str_pad((string) $item->numero_correlativo, 5, '0', STR_PAD_LEFT);
 
-        // Ubicación de concesión
+        // Ubicación de concesión (una sola consulta en lugar de 3 round-trips)
         $ubicacionConcesion = '—';
-        if ($item->concesion) {
-            $distrito = $item->concesion->id_distrito ? DB::table('distrito')->where('id', $item->concesion->id_distrito)->value('nombre') : null;
-            $provincia = $item->concesion->id_provincia ? DB::table('provincia')->where('id', $item->concesion->id_provincia)->value('nombre') : null;
-            $departamento = $item->concesion->id_departamento ? DB::table('departamento')->where('id', $item->concesion->id_departamento)->value('nombre') : null;
-            $partesUbi = array_filter([$distrito, $provincia, $departamento]);
-            if (! empty($partesUbi)) {
-                $ubicacionConcesion = implode(' - ', $partesUbi);
+        if ($item->concesion && ($item->concesion->id_distrito || $item->concesion->id_provincia || $item->concesion->id_departamento)) {
+            $ubi = DB::selectOne('
+                SELECT
+                    d.nombre AS distrito,
+                    p.nombre AS provincia,
+                    dep.nombre AS departamento
+                FROM concesion c
+                LEFT JOIN distrito d ON d.id = c.id_distrito
+                LEFT JOIN provincia p ON p.id = c.id_provincia
+                LEFT JOIN departamento dep ON dep.id = c.id_departamento
+                WHERE c.id = :id
+                LIMIT 1
+            ', ['id' => $item->concesion->id]);
+
+            if ($ubi) {
+                $partesUbi = array_filter([$ubi->distrito ?? null, $ubi->provincia ?? null, $ubi->departamento ?? null]);
+                if (! empty($partesUbi)) {
+                    $ubicacionConcesion = implode(' - ', $partesUbi);
+                }
             }
         }
 
