@@ -12,6 +12,44 @@ use Illuminate\Support\Facades\Storage;
 class CierreLeyesService
 {
     /**
+     * Obtener el lote hidratado asociado a un grupo de análisis.
+     */
+    private static function obtener_lote_por_grupo(int $idGrupo): ?object
+    {
+        $grupo = CierreLeyesData::get_grupo_by_id($idGrupo);
+        if (! $grupo || empty($grupo->id_lote_mineral)) {
+            return null;
+        }
+
+        return CierreLeyesData::get_lote_cierre_by_id((int) $grupo->id_lote_mineral);
+    }
+
+    /**
+     * Obtener las entidades hidratadas (lote y/o muestra externa) vinculadas a un análisis.
+     *
+     * @return array{lote: object|null, muestra: object|null}
+     */
+    private static function obtener_entidades_por_analisis(?object $analisis): array
+    {
+        if (! $analisis) {
+            return ['lote' => null, 'muestra' => null];
+        }
+
+        $lote = ! empty($analisis->id_grupo_analisis)
+            ? self::obtener_lote_por_grupo((int) $analisis->id_grupo_analisis)
+            : null;
+
+        $muestra = ! empty($analisis->id_muestra_externa)
+            ? CierreLeyesData::get_muestra_externa_hidratada_by_id((int) $analisis->id_muestra_externa)
+            : null;
+
+        return [
+            'lote' => $lote,
+            'muestra' => $muestra,
+        ];
+    }
+
+    /**
      * Obtener los lotes sugeridos pendientes de análisis.
      */
     public static function get_lotes_sugeridos(): array
@@ -94,7 +132,14 @@ class CierreLeyesService
 
             DB::commit();
 
-            return ApiResponse::success(['id' => $idGrupo], 'Grupo de análisis creado correctamente');
+            $loteActualizado = $idLote !== null
+                ? CierreLeyesData::get_lote_cierre_by_id($idLote)
+                : null;
+
+            return ApiResponse::success([
+                'id' => $idGrupo,
+                'lote' => $loteActualizado,
+            ], 'Grupo de análisis creado correctamente');
         } catch (\Exception $e) {
             DB::rollBack();
 
@@ -155,7 +200,11 @@ class CierreLeyesService
                 ? 'Análisis agregado correctamente al grupo'
                 : count($ids).' análisis agregados correctamente al grupo';
 
-            return ApiResponse::success(['id' => $ids[0] ?? 0, 'ids' => $ids], $msg);
+            return ApiResponse::success([
+                'id' => $ids[0] ?? 0,
+                'ids' => $ids,
+                'lote' => self::obtener_lote_por_grupo($idGrupo),
+            ], $msg);
         } catch (\Exception $e) {
             DB::rollBack();
 
@@ -193,7 +242,10 @@ class CierreLeyesService
                 return ApiResponse::error('No se pudo encontrar el análisis para actualizar');
             }
 
-            return ApiResponse::success(null, 'Valores de leyes guardados correctamente');
+            return ApiResponse::success(
+                self::obtener_entidades_por_analisis($analisis),
+                'Valores de leyes guardados correctamente'
+            );
         } catch (\Exception $e) {
             return ApiResponse::error('Error al guardar valores: '.$e->getMessage());
         }
@@ -226,7 +278,9 @@ class CierreLeyesService
                 return ApiResponse::error('No se pudo encontrar el grupo para actualizar');
             }
 
-            return ApiResponse::success(null, 'Leyes de cierre guardadas correctamente en el grupo');
+            return ApiResponse::success([
+                'lote' => self::obtener_lote_por_grupo($idGrupo),
+            ], 'Leyes de cierre guardadas correctamente en el grupo');
         } catch (\Exception $e) {
             return ApiResponse::error('Error al guardar leyes de cierre: '.$e->getMessage());
         }
@@ -249,7 +303,15 @@ class CierreLeyesService
                 return ApiResponse::error('No se pudo adjuntar documentos al análisis especificado');
             }
 
-            return ApiResponse::success($docsFinales, 'Documentos adjuntados correctamente');
+            $analisis = CierreLeyesData::get_analisis_by_id($idAnalisis);
+
+            return ApiResponse::success(
+                array_merge(
+                    ['documentos' => $docsFinales],
+                    self::obtener_entidades_por_analisis($analisis)
+                ),
+                'Documentos adjuntados correctamente'
+            );
         } catch (\Exception $e) {
             return ApiResponse::error('Error al subir documentos: '.$e->getMessage());
         }
@@ -274,7 +336,14 @@ class CierreLeyesService
                 return ApiResponse::error('Análisis no encontrado');
             }
 
-            return ApiResponse::success(null, 'Análisis eliminado correctamente');
+            if ($analisis && ! empty($analisis->id_grupo_analisis)) {
+                CierreLeyesData::recalcular_leyes_cierre_grupo((int) $analisis->id_grupo_analisis);
+            }
+
+            return ApiResponse::success(
+                self::obtener_entidades_por_analisis($analisis),
+                'Análisis eliminado correctamente'
+            );
         } catch (\Exception $e) {
             return ApiResponse::error('Error al eliminar análisis: '.$e->getMessage());
         }
@@ -349,11 +418,27 @@ class CierreLeyesService
 
             // Los grupos afectados recalculan sus leyes de cierre: ya no
             // pueden promediar con los ensayos de la muestra eliminada.
+            $idsLotesAfectados = [];
             foreach ($resultado['grupos_afectados'] as $idGrupo) {
                 CierreLeyesData::recalcular_leyes_cierre_grupo((int) $idGrupo);
+                $grupo = CierreLeyesData::get_grupo_by_id((int) $idGrupo);
+                if ($grupo && ! empty($grupo->id_lote_mineral)) {
+                    $idsLotesAfectados[(int) $grupo->id_lote_mineral] = true;
+                }
             }
 
-            return ApiResponse::success(null, 'Muestra externa eliminada correctamente');
+            $lotesAfectados = [];
+            foreach (array_keys($idsLotesAfectados) as $idLote) {
+                $lote = CierreLeyesData::get_lote_cierre_by_id($idLote);
+                if ($lote !== null) {
+                    $lotesAfectados[] = $lote;
+                }
+            }
+
+            return ApiResponse::success([
+                'id_muestra_externa' => $idMuestra,
+                'lotes' => $lotesAfectados,
+            ], 'Muestra externa eliminada correctamente');
         } catch (\Exception $e) {
             return ApiResponse::error('Error al eliminar la muestra externa: '.$e->getMessage());
         }
@@ -370,7 +455,9 @@ class CierreLeyesService
                 return ApiResponse::error('Lote no encontrado');
             }
 
-            return ApiResponse::success(null, 'Lote cerrado correctamente');
+            return ApiResponse::success([
+                'lote' => CierreLeyesData::get_lote_cierre_by_id($idLote),
+            ], 'Lote cerrado correctamente');
         } catch (\Exception $e) {
             return ApiResponse::error('Error al confirmar lote: '.$e->getMessage());
         }
@@ -465,6 +552,7 @@ class CierreLeyesService
             return ApiResponse::success([
                 'id' => $idMuestra,
                 'id_muestra_externa' => $idMuestra,
+                'muestra' => CierreLeyesData::get_muestra_externa_hidratada_by_id($idMuestra),
             ], 'Muestra externa creada correctamente');
         } catch (\Exception $e) {
             DB::rollBack();
@@ -521,7 +609,11 @@ class CierreLeyesService
                 ? 'Análisis agregado a la muestra externa correctamente'
                 : count($ids).' análisis agregados a la muestra externa correctamente';
 
-            return ApiResponse::success(['id' => $ids[0] ?? 0, 'ids' => $ids], $msg);
+            return ApiResponse::success([
+                'id' => $ids[0] ?? 0,
+                'ids' => $ids,
+                'muestra' => CierreLeyesData::get_muestra_externa_hidratada_by_id($idMuestraExterna),
+            ], $msg);
         } catch (\Exception $e) {
             DB::rollBack();
 
@@ -572,7 +664,10 @@ class CierreLeyesService
                 ? 'Muestra asociada al grupo correctamente'
                 : count($idsMuestraExterna).' muestras asociadas al grupo correctamente';
 
-            return ApiResponse::success(null, $msg);
+            return ApiResponse::success([
+                'lote' => self::obtener_lote_por_grupo($idGrupoDestino),
+                'ids_muestras_asociadas' => array_values(array_map('intval', $idsMuestraExterna)),
+            ], $msg);
         } catch (\Exception $e) {
             DB::rollBack();
 

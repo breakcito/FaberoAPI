@@ -23,7 +23,11 @@ class CierreLeyesData
                 COALESCE(ru.tipo_ingreso, CASE WHEN lm.correlativo LIKE "%-LT-%" THEN "Otros Servicios" ELSE "Recepción de Mineral" END) AS tipo_ingreso,
                 lm.peso_inicial,
                 lm.peso_final,
-                lm.peso_neto,
+                COALESCE(
+                    NULLIF(lm.peso_neto, 0),
+                    (SELECT SUM(p.peso_neto) FROM particion_lote_mineral p
+                     WHERE p.id_lote_mineral = lm.id AND p.estado = "Activo")
+                ) AS peso_neto,
                 lm.tipo_mineral,
                 lm.fecha_muestreo,
                 lm.id_proveedor_minero,
@@ -31,20 +35,44 @@ class CierreLeyesData
                 lm.created_at
             FROM lote_mineral lm
             LEFT JOIN recepcion_unidad ru ON lm.id_recepcion_unidad = ru.id
-            LEFT JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
-            WHERE (
-                (lm.id_recepcion_unidad IS NOT NULL AND ru.estado_pesaje = "'.EstadoPesaje::Pesado->value.'")
-                OR
-                (lm.particionado_desde_balanza = 1 AND lm.particion_finalizada = 1 AND lm.id_recepcion_unidad IS NULL AND lm.peso_neto IS NOT NULL)
-            )
+            INNER JOIN proveedor pr ON pr.id = lm.id_proveedor_minero
+            WHERE (lm.estado IS NULL OR lm.estado != "Eliminado")
+              AND lm.esta_validado = 1
+              AND (
+                  (
+                      (
+                          COALESCE(lm.tiene_particion, 0) = 1
+                          OR COALESCE(lm.particionado_desde_balanza, 0) = 1
+                          OR EXISTS (
+                              SELECT 1
+                              FROM particion_lote_mineral p_chk
+                              WHERE p_chk.id_lote_mineral = lm.id
+                                AND p_chk.estado = "Activo"
+                          )
+                      )
+                      AND lm.particion_finalizada = 1
+                  )
+                  OR (
+                      COALESCE(lm.tiene_particion, 0) = 0
+                      AND COALESCE(lm.particionado_desde_balanza, 0) = 0
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM particion_lote_mineral p_no
+                          WHERE p_no.id_lote_mineral = lm.id
+                            AND p_no.estado = "Activo"
+                      )
+                      AND lm.id_recepcion_unidad IS NOT NULL
+                      AND ru.estado_pesaje = "'.EstadoPesaje::Pesado->value.'"
+                  )
+              )
               AND (
                   (lm.id_recepcion_unidad IS NOT NULL AND ru.tipo_ingreso = "Recepción de Mineral")
                   OR (lm.id_recepcion_unidad IS NULL AND lm.correlativo NOT LIKE "%-LT-%")
               )
-              AND lm.id NOT IN (
-                  SELECT ga.id_lote_mineral 
-                  FROM grupo_analisis ga 
-                  WHERE ga.id_lote_mineral IS NOT NULL AND ga.id_lote_mineral > 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM grupo_analisis ga
+                  WHERE ga.id_lote_mineral = lm.id
               )
             ORDER BY lm.created_at DESC, lm.id DESC
         ');
@@ -264,6 +292,14 @@ class CierreLeyesData
     }
 
     /**
+     * Obtener un lote para el cierre de leyes por su ID.
+     */
+    public static function get_lote_cierre_by_id(int $idLote): ?object
+    {
+        return self::get_lotes_cierre($idLote)[0] ?? null;
+    }
+
+    /**
      * Crear un nuevo grupo de análisis
      */
     public static function crear_grupo(array $data): int
@@ -428,13 +464,13 @@ class CierreLeyesData
         foreach ($columnas as $columnaAnalisis => $columnaGrupo) {
             $valores = self::obtener_leyes_para_cierre($idGrupo, $columnaAnalisis);
 
-            if (empty($valores)) {
-                continue;
-            }
+            $promedio = empty($valores)
+                ? 0
+                : round(array_sum($valores) / count($valores), 3);
 
             DB::table('grupo_analisis')
                 ->where('id', $idGrupo)
-                ->update([$columnaGrupo => round(array_sum($valores) / count($valores), 3)]);
+                ->update([$columnaGrupo => $promedio]);
         }
     }
 
@@ -496,8 +532,8 @@ class CierreLeyesData
             'ley_plata' => 'Ley Plata',
             'ley_humedad' => 'Ley Humedad',
             'ley_recuperacion' => 'Ley Recuperación',
-            'ley_oro_confirmada' => 'Confirmación Oro',
-            'ley_plata_confirmada' => 'Confirmación Plata',
+            'ley_oro_confirmada' => 'Confirmación Ley Oro',
+            'ley_plata_confirmada' => 'Confirmación Ley Plata',
             'tipo_origen' => 'Tipo Origen',
             'asumido_por' => 'Asumido Por',
             'numero_ensayo' => 'Número Ensayo',
@@ -752,9 +788,9 @@ class CierreLeyesData
     /**
      * Muestras externas pendientes
      */
-    public static function get_muestras_externas(): array
+    public static function get_muestras_externas(?int $id = null): array
     {
-        $muestras = DB::select('
+        $sql = '
             SELECT
                 me.id,
                 me.id AS id_muestra_externa,
@@ -777,8 +813,17 @@ class CierreLeyesData
                   AND am.id_grupo_analisis IS NOT NULL
                   AND am.id_grupo_analisis > 0
             )
-            ORDER BY me.id DESC
-        ');
+        ';
+
+        $bindings = [];
+        if ($id !== null) {
+            $sql .= ' AND me.id = :id';
+            $bindings['id'] = $id;
+        }
+
+        $sql .= ' ORDER BY me.id DESC';
+
+        $muestras = DB::select($sql, $bindings);
 
         foreach ($muestras as $m) {
             $m->id = (int) $m->id;
@@ -842,6 +887,14 @@ class CierreLeyesData
         }
 
         return $muestras;
+    }
+
+    /**
+     * Obtener una muestra externa pendiente hidratada por su ID.
+     */
+    public static function get_muestra_externa_hidratada_by_id(int $idMuestra): ?object
+    {
+        return self::get_muestras_externas($idMuestra)[0] ?? null;
     }
 
     /**
